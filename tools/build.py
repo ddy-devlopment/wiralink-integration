@@ -26,6 +26,8 @@ def main():
                   'archive': Path(result['path']).name, 'archiveSha256': result['sha256'],
                   'manifestSha256': result['manifestSha256'], 'readyForSales': False}
     template = (ROOT / 'tools/bootstrap.py').read_text(encoding='utf-8')
+    # A wrapper-only change must not reuse a published asset URL/checksum.
+    descriptor['tag'] += '-' + hashlib.sha256(template.encode()).hexdigest()[:12]
     marker = 'RELEASE = None  # Replaced with the pinned release descriptor at build time.'
     assert template.count(marker) == 1
     program = template.replace(marker, 'RELEASE = ' + repr(descriptor))

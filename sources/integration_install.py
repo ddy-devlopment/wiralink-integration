@@ -103,9 +103,14 @@ def run_staged():
 
 
 def status():
-    result = activation.status(stage_path=STAGE)
-    if result['status'] == 'not-started' and STAGE.exists():
-        result['status'] = 'submission-unconfirmed' if (STAGE / 'submit-intent.json').exists() else 'staging-incomplete'
+    legacy = Path('/root/nusalink-integration-stage')
+    stage = legacy if os.path.lexists(legacy) else STAGE
+    release.require(not (stage == legacy and os.path.lexists(STAGE)), 'MULTIPLE_INSTALLATIONS_INSPECT')
+    if os.path.lexists(stage):
+        release.protected(stage, directory=True)
+    result = activation.status(stage_path=stage)
+    if result['status'] == 'not-started' and stage.exists():
+        result['status'] = 'submission-unconfirmed' if (stage / 'submit-intent.json').exists() else 'staging-incomplete'
     result['readyForSales'] = False
     return result
 

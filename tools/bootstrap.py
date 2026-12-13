@@ -25,6 +25,69 @@ LAB_ROOT_PATH = Path('/root/wiralink-lab')
 SSH_HOST_ED25519_PUB = Path('/etc/ssh/ssh_host_ed25519_key.pub')
 MACHINE_ID_PATH = Path('/etc/machine-id')
 INSTALL_UNIT = 'wiralink-integration-install'
+LEGACY_STAGE = Path('/root/nusalink-integration-stage')
+LEGACY_ROOT = Path('/root/nusalink-lab')
+
+# Only fixed operator messages are rendered. Raw service errors may contain secrets.
+STATUS_TEXT = {
+    'configured': '[OK] KONFIGURASI: pengaturan node tersimpan. Berikutnya: jalankan preflight.',
+    'preflight-passed': '[OK] PREFLIGHT: VPS dan vendor kompatibel.',
+    'submitted': '[TUNGGU] INSTALASI: permintaan diterima, tetapi aktivasi belum selesai.',
+    'activated': 'Instalasi VPS: BERHASIL. WiraLink sudah terpasang dan aktif.',
+    'not-started': '[INFO] INSTALASI: belum ada catatan aktivasi.',
+    'release-running': '[TUNGGU] INSTALASI: proses aktivasi sedang berjalan.',
+    'restoring-cron': '[TUNGGU] PEMULIHAN: jadwal tugas sedang dipulihkan.',
+    'failed-restored': '[GAGAL] INSTALASI: aktivasi gagal, tetapi cron awal sudah dipulihkan.',
+    'recovery-required': '[GAGAL] PEMULIHAN: perlu pemeriksaan operator sebelum melanjutkan.',
+}
+HINTS = {
+    'EXISTING_STATE_INSPECT_STATUS': 'Data instalasi sebelumnya ditemukan. Jangan hapus data atau ulangi quickstart.',
+    'EXISTING_ACCOUNTS': 'Akun VPN sudah ada. Installer ini mengharuskan node baru tanpa akun pelanggan.',
+    'GLOBAL_IPV4_NOT_DETECTED': 'IPv4 publik tidak terdeteksi. Periksa jaringan dan opsi --host.',
+    'MULTIPLE_GLOBAL_IPV4_SPECIFY_HOST': 'Ada beberapa IPv4 publik. Tentukan alamat dengan --host.',
+    'PENDING_JOBS': 'Ada tugas terjadwal yang belum selesai.',
+    'LINUX_ROOT_REQUIRED': 'Jalankan dari terminal Linux sebagai root.',
+}
+CHECK_STATUS = 'Cek hasil: bash /root/wiralink-install.sh status. Jangan ulangi quickstart.'
+
+def summary(payload):
+    if not isinstance(payload, dict):
+        payload = {}
+    status = payload.get('status')
+    print(STATUS_TEXT.get(status, '[PERIKSA] Hasil aktivasi belum terkonfirmasi.') if isinstance(status, str) else '[PERIKSA] Status tidak tersedia.')
+    if payload.get('cronRestoration') == 'confirmed':
+        print('[OK] Status awal cron sudah dipulihkan.')
+    errors = payload.get('errors')
+    if isinstance(errors, list):
+        if errors:
+            print('Kesalahan instalasi yang tercatat:', len(errors))
+        else:
+            print('Kesalahan instalasi: tidak ada yang tercatat.')
+        phases = {'release-running': 'aktivasi', 'cron-restore': 'pemulihan cron', 'writer-restore': 'pemulihan layanan', 'receipt': 'pemeriksaan hasil'}
+        for error in errors[:10]:
+            phase = error.get('phase') if isinstance(error, dict) else None
+            print(' - Tahap:', phases.get(phase, 'lainnya') if isinstance(phase, str) else 'lainnya')
+    code = payload.get('code')
+    if isinstance(code, str) and code in HINTS:
+        print(HINTS[code])
+    if status == 'activated':
+        print('Akun dan koneksi VPN: tidak diuji oleh installer.')
+    if payload.get('readyForSales') is False:
+        print('Penjualan: rilis ini khusus pengujian.')
+    if status == 'activated':
+        print('Berikutnya: cocokkan node di panel, buat akun uji, lalu coba sambungkan VPN.')
+        print('Detail untuk panel: bash /root/wiralink-install.sh status --json')
+    elif status not in ('configured', 'preflight-passed', 'not-started'):
+        print(CHECK_STATUS)
+
+def render_result(result, human):
+    if not human:
+        return _emit_result(result)
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        payload = None
+    summary(payload)
 
 
 def require(ok, code):
@@ -328,16 +391,16 @@ def _emit_result(result):
         sys.stderr.flush()
 
 
-def run_status(root, *, runner=None, settings_path=None, lab_root=None, machine_id_path=None, host_pub_path=None):
+def run_status(root, *, runner=None, settings_path=None, lab_root=None, machine_id_path=None, host_pub_path=None, human=False):
     call = runner or _run_install_py
     result = call(root, ['status'])
     if not result.stdout.strip():
-        _emit_result(result)
+        render_result(result, human)
         return result.returncode
     try:
         payload = json.loads(result.stdout)
     except ValueError:
-        _emit_result(result)
+        render_result(result, human)
         return result.returncode
     registration = node_registration_info(
         settings_path=settings_path,
@@ -347,38 +410,47 @@ def run_status(root, *, runner=None, settings_path=None, lab_root=None, machine_
     )
     if registration is not None and isinstance(payload, dict):
         payload['nodeRegistration'] = registration
-    print(json.dumps(payload))
+    summary(payload) if human else print(json.dumps(payload))
     return result.returncode
 
 
 def quickstart(root, release, args=None, *, settings_path=None, stage_path=None, lab_root=None,
-               machine_id_path=None, host_pub_path=None, runner=None, unit_state_fn=None, detector=None):
+               machine_id_path=None, host_pub_path=None, runner=None, unit_state_fn=None, detector=None, human=False):
     sp = Path(settings_path) if settings_path is not None else SETTINGS_PATH
     st = Path(stage_path) if stage_path is not None else STAGE_PATH
     lr = Path(lab_root) if lab_root is not None else LAB_ROOT_PATH
     require(not any(os.path.lexists(p) for p in (sp, st, lr)), 'EXISTING_STATE_INSPECT_STATUS')
+    def progress(line):
+        if human:
+            print(line, flush=True)
+    progress('[1/4] Memeriksa prasyarat OS dan menyiapkan pengaturan node...')
     ensure_os_dependencies(bool(getattr(args, 'ensure_deps', False)))
     configure(root, args, settings_path=sp, detector=detector)
     call = runner or _run_install_py
+    progress('[OK] Prasyarat tersedia dan pengaturan node tersimpan.')
     for step in ('preflight', 'install'):
+        progress('[2/4] Memeriksa kompatibilitas VPS dan vendor...' if step == 'preflight' else '[3/4] Mengirim permintaan instalasi...')
         res = call(root, [step, '--sha256', release['manifestSha256'], '--settings', str(sp)])
         if res.returncode != 0:
-            _emit_result(res)
+            progress('[GAGAL] Pemeriksaan awal tidak lulus.' if step == 'preflight' else '[PERIKSA] Pengiriman instalasi belum terkonfirmasi.')
+            render_result(res, human)
             return res.returncode or 1
+        progress('[OK] Pemeriksaan awal lulus.' if step == 'preflight' else '[OK] Permintaan instalasi diterima.')
     state_fn = unit_state_fn or _unit_active_state
     deadline = time.monotonic() + 90.0
+    progress('[4/4] Menunggu hasil aktivasi...')
     while time.monotonic() < deadline:
         if state_fn() != 'activating':
             break
         time.sleep(0.5)
     res = call(root, ['status'])
     if not res.stdout.strip():
-        _emit_result(res)
+        render_result(res, human)
         return res.returncode or 1
     try:
         payload = json.loads(res.stdout)
     except ValueError:
-        _emit_result(res)
+        render_result(res, human)
         return 1
     registration = node_registration_info(
         settings_path=sp,
@@ -388,7 +460,7 @@ def quickstart(root, release, args=None, *, settings_path=None, stage_path=None,
     )
     if registration is not None and isinstance(payload, dict):
         payload['nodeRegistration'] = registration
-    print(json.dumps(payload))
+    summary(payload) if human else print(json.dumps(payload))
     return 0 if isinstance(payload, dict) and payload.get('status') == 'activated' else 1
 
 
@@ -400,21 +472,37 @@ def main():
     parser.add_argument('--backup-recipient', default=os.environ.get('WIRALINK_BACKUP_RECIPIENT', ''))
     parser.add_argument('--panel-ssh-key', default=os.environ.get('WIRALINK_PANEL_SSH_KEY', ''))
     parser.add_argument('--ensure-deps', action='store_true')
+    parser.add_argument('--json', action='store_true', help='Cetak JSON untuk otomasi atau pendaftaran node.')
     args = parser.parse_args()
+    human = sys.stdout.isatty() and not args.json
     require(sys.platform == 'linux' and os.geteuid() == 0, 'LINUX_ROOT_REQUIRED')
     require((3, 10) <= sys.version_info[:2] < (3, 13), 'PYTHON_310_TO_312_REQUIRED')
     require(isinstance(RELEASE, dict), 'USE_GENERATED_INSTALL_SH')
+    legacy = any(os.path.lexists(p) for p in (LEGACY_STAGE, LEGACY_ROOT))
+    current = any(os.path.lexists(p) for p in (STAGE_PATH, LAB_ROOT_PATH))
+    if args.action == 'quickstart' and (legacy or current or os.path.lexists(SETTINGS_PATH)):
+        if human:
+            print('Instalasi dilewati: data instalasi sebelumnya ditemukan. Tidak ada perubahan.')
+            print('Untuk melihat hasilnya, jalankan installer ini dengan perintah status.')
+            return 1
+        raise ValueError('EXISTING_STATE_INSPECT_STATUS')
+    require(not legacy or args.action == 'status', 'EXISTING_STATE_INSPECT_STATUS')
+    require(not (legacy and current), 'MULTIPLE_INSTALLATIONS_INSPECT')
     os.umask(0o077)
+    if human:
+        print('WiraLink | Memeriksa paket installer...', flush=True)
     root = bundle(RELEASE)
     if args.action == 'configure':
-        print(json.dumps(configure(root, args)))
+        payload = configure(root, args)
+        summary(payload) if human else print(json.dumps(payload))
         return 0
     if args.action == 'quickstart':
-        return quickstart(root, RELEASE, args)
+        return quickstart(root, RELEASE, args, human=human)
     if args.action == 'status':
-        return run_status(root)
-    return subprocess.run([sys.executable, '-B', str(root / 'install.py'), args.action,
-        '--sha256', RELEASE['manifestSha256'], '--settings', str(SETTINGS_PATH)], check=False).returncode
+        return run_status(root, human=human, lab_root=LEGACY_ROOT if legacy else LAB_ROOT_PATH)
+    res = _run_install_py(root, [args.action, '--sha256', RELEASE['manifestSha256'], '--settings', str(SETTINGS_PATH)])
+    render_result(res, human)
+    return res.returncode
 
 
 if __name__ == '__main__':
@@ -424,5 +512,8 @@ if __name__ == '__main__':
         # Do not echo URLs with tokens, settings or subprocess output on failure.
         message = str(error)
         code = message if re.fullmatch('[A-Z_0-9]+', message) else type(error).__name__
-        print(json.dumps({'status': 'unconfirmed', 'code': code, 'automaticReplayAllowed': False}), file=sys.stderr)
+        if sys.stdout.isatty() and '--json' not in sys.argv:
+            summary({'status': 'unconfirmed', 'code': code})
+        else:
+            print(json.dumps({'status': 'unconfirmed', 'code': code, 'automaticReplayAllowed': False}), file=sys.stderr)
         raise SystemExit(1)

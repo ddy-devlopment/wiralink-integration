@@ -56,6 +56,13 @@ menyimpan encrypted baseline, lalu menjalankan unit systemd
 Status `submitted` bukan `activated`. Disconnect, error, atau stage yang sudah
 ada bukan izin replay: periksa `status` dan receipt yang dipertahankan.
 
+Pada build lokal setelah rilis di atas, `quickstart` menampilkan progres empat tahap
+dan `status` memberikan ringkasan berbahasa Indonesia jika dijalankan di terminal.
+`[TUNGGU]` berarti hasil aktivasi belum tersedia; `[PERIKSA]` bukan izin mengulang
+instalasi. `activated` berarti instalasi berhasil; `readyForSales: false` adalah
+penanda rilis uji, bukan kesalahan instalasi. Untuk registrasi node atau otomasi,
+gunakan `status --json`. Keluaran yang dialihkan ke pipe tetap JSON seperti sebelumnya.
+
 ## Prasyarat dan cakupan
 
 - Linux/systemd/root, Python 3.10–3.12 (`python3-cryptography`, `curl`, `cron`, `at`
