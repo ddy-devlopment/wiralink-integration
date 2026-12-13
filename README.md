@@ -9,10 +9,13 @@ tetap disabled.** Distribusi via GitHub tidak mengubah status acceptance.
 
 ## Instalasi 1x Command (Quickstart)
 
-**Satu blok untuk pasang pertama kali atau cek hasil instalasi sebelumnya.**
-Jalankan sebagai `root` di VPS yang sudah dipasangi skrip vendor. Ganti kedua
-placeholder dengan **public key** backup dan panel milikmu, lalu salin seluruh blok.
-URL dan checksum di bawah berpasangan untuk [rilis yang direkomendasikan](https://github.com/ddy-devlopment/wiralink-integration/releases/tag/rc-a917b701ba0523c6-640e8ecfd390).
+Gunakan URL dan checksum yang sama untuk dua kondisi berikut. Jalankan sebagai `root`.
+Public key **hanya diperlukan saat pemasangan pertama di VPS baru**.
+
+### VPS baru — pasang integrasi
+
+Setelah OS dan skrip vendor selesai dipasang, ganti kedua placeholder dengan
+**public key** backup dan panel milikmu, lalu salin seluruh blok:
 
 ```sh
 curl --fail --location --proto '=https' --tlsv1.2 \
@@ -24,6 +27,23 @@ bash /root/wiralink-install.sh quickstart \
   --backup-recipient 'BASE64_X25519_PUBLIC_KEY' \
   --panel-ssh-key 'ssh-ed25519 PANEL_PUBLIC_KEY'
 ```
+
+### VPS yang sudah terpasang — cek tanpa public key
+
+Salin blok di bawah apa adanya; tidak ada placeholder yang perlu diganti.
+Saat menemukan instalasi sebelumnya, `quickstart` membaca hasilnya sebelum
+memproses opsi public key. Jika kedua opsi tadi ikut tersalin, keduanya diabaikan.
+
+```sh
+curl --fail --location --proto '=https' --tlsv1.2 \
+  https://github.com/ddy-devlopment/wiralink-integration/releases/download/rc-a917b701ba0523c6-640e8ecfd390/install.sh \
+  -o /root/wiralink-install.sh && \
+printf '%s  %s\n' f49c2235b0fedbcef7acfb88b6180c65f069de03dd7e12a575b4cd92324266e6 /root/wiralink-install.sh | sha256sum --check --quiet - && \
+bash /root/wiralink-install.sh quickstart
+```
+
+Pada kondisi ini installer hanya membaca receipt lokal dan tidak melakukan
+pemasangan ulang, tidak mengubah public key, serta tidak meminta public key.
 
 | Kondisi VPS | Hasil `quickstart` |
 |---|---|
