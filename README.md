@@ -61,7 +61,9 @@ dan `status` memberikan ringkasan berbahasa Indonesia jika dijalankan di termina
 `[TUNGGU]` berarti hasil aktivasi belum tersedia; `[PERIKSA]` bukan izin mengulang
 instalasi. `activated` berarti instalasi berhasil; `readyForSales: false` adalah
 penanda rilis uji, bukan kesalahan instalasi. Untuk registrasi node atau otomasi,
-gunakan `status --json`. Keluaran yang dialihkan ke pipe tetap JSON seperti sebelumnya.
+gunakan `status --json`. Jika `quickstart` menemukan instalasi sebelumnya, ia langsung
+membaca hasil aktivasi lokal dan mencetak satu kalimat, termasuk lewat SSH tanpa TTY.
+Tidak ada pemasangan ulang. Gunakan `quickstart --json` untuk format mesin.
 
 ## Prasyarat dan cakupan
 

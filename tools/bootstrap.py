@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -464,6 +465,33 @@ def quickstart(root, release, args=None, *, settings_path=None, stage_path=None,
     return 0 if isinstance(payload, dict) and payload.get('status') == 'activated' else 1
 
 
+def repeat_result(stage):
+    # Read only the saved activation result. Never fetch a bundle or execute staged code.
+    unknown = 'Instalasi dilewati. Hasil instalasi sebelumnya belum dapat dipastikan.'
+    if stage is None:
+        return unknown
+    try:
+        protected = stage.lstat()
+        if not stat.S_ISDIR(protected.st_mode) or protected.st_uid != 0 or protected.st_mode & 0o022:
+            return unknown
+        path = stage / 'fresh-activation.json'
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+            s = os.fstat(f.fileno())
+            if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_uid != 0 or s.st_mode & 0o022:
+                return unknown
+            data = f.read(65537)
+        if len(data) > 65536:
+            return unknown
+        receipt = json.loads(data)
+        status = receipt.get('status') if isinstance(receipt, dict) else None
+        if status == 'activated' and receipt.get('releaseOutcome') == 'activated' and receipt.get('errors') == []:
+            return 'WiraLink sudah berhasil dipasang. Tidak dipasang ulang.'
+        if status in ('recovery-required', 'failed-restored'):
+            return 'Instalasi sebelumnya gagal dan perlu diperiksa. Tidak dipasang ulang.'
+    except (OSError, ValueError, RecursionError):
+        pass
+    return unknown
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('quickstart', 'configure', 'preflight', 'install', 'status'))
@@ -481,11 +509,11 @@ def main():
     legacy = any(os.path.lexists(p) for p in (LEGACY_STAGE, LEGACY_ROOT))
     current = any(os.path.lexists(p) for p in (STAGE_PATH, LAB_ROOT_PATH))
     if args.action == 'quickstart' and (legacy or current or os.path.lexists(SETTINGS_PATH)):
-        if human:
-            print('Instalasi dilewati: data instalasi sebelumnya ditemukan. Tidak ada perubahan.')
-            print('Untuk melihat hasilnya, jalankan installer ini dengan perintah status.')
-            return 1
-        raise ValueError('EXISTING_STATE_INSPECT_STATUS')
+        if args.json:
+            raise ValueError('EXISTING_STATE_INSPECT_STATUS')
+        stage = LEGACY_STAGE if legacy and not current else STAGE_PATH if current and not legacy else None
+        print(repeat_result(stage))
+        return 1
     require(not legacy or args.action == 'status', 'EXISTING_STATE_INSPECT_STATUS')
     require(not (legacy and current), 'MULTIPLE_INSTALLATIONS_INSPECT')
     os.umask(0o077)
