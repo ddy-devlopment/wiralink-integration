@@ -9,30 +9,32 @@ tetap disabled.** Distribusi via GitHub tidak mengubah status acceptance.
 
 ## Instalasi 1x Command (Quickstart)
 
-Release WiraLink terbaru: [rc-164a2e3857e99afe](https://github.com/ddy-devlopment/wiralink-integration/releases/tag/rc-164a2e3857e99afe).
-Jalankan sebagai `root` **setelah OS + script vendor fresh yang kompatibel terpasang**.
-Command di bawah mendeteksi otomatis IPv4 global VPS, membuat UUID node baru,
-mengecek/memasang prasyarat OS (`--ensure-deps`), menjalankan `preflight` + `install`,
-menunggu aktivasi selesai, lalu mencetak JSON `status` beserta `nodeRegistration`
-(`host`, `nodeId`, `machineId`, `sshHostKeyFingerprint`) untuk didaftarkan ke panel.
-
-Ganti kedua placeholder public key, lalu salin seluruh command berikut:
+**Satu blok untuk pasang pertama kali atau cek hasil instalasi sebelumnya.**
+Jalankan sebagai `root` di VPS yang sudah dipasangi skrip vendor. Ganti kedua
+placeholder dengan **public key** backup dan panel milikmu, lalu salin seluruh blok.
+URL dan checksum di bawah berpasangan untuk [rilis yang direkomendasikan](https://github.com/ddy-devlopment/wiralink-integration/releases/tag/rc-a917b701ba0523c6-640e8ecfd390).
 
 ```sh
 curl --fail --location --proto '=https' --tlsv1.2 \
-  https://github.com/ddy-devlopment/wiralink-integration/releases/download/rc-164a2e3857e99afe/install.sh \
+  https://github.com/ddy-devlopment/wiralink-integration/releases/download/rc-a917b701ba0523c6-640e8ecfd390/install.sh \
   -o /root/wiralink-install.sh && \
-printf '%s  %s\n' f0890fdacdb96c0a20aa7ddf978502733ca5c4d5edf79dc562340ed7018b2bc9 /root/wiralink-install.sh | sha256sum --check - && \
+printf '%s  %s\n' f49c2235b0fedbcef7acfb88b6180c65f069de03dd7e12a575b4cd92324266e6 /root/wiralink-install.sh | sha256sum --check --quiet - && \
 bash /root/wiralink-install.sh quickstart \
   --ensure-deps \
   --backup-recipient 'BASE64_X25519_PUBLIC_KEY' \
   --panel-ssh-key 'ssh-ed25519 PANEL_PUBLIC_KEY'
 ```
 
-Enam aset release telah diunduh ulang tanpa autentikasi dan seluruh checksum
-cocok. Delapan tes distribusi offline lulus. Ini bukan bukti pemasangan live
-fresh. Tag release menunjuk source paket yang dibekukan; README branch `main`
-dapat lebih baru.
+| Kondisi VPS | Hasil `quickstart` |
+|---|---|
+| Belum ada instalasi | Memeriksa prasyarat dan kompatibilitas vendor, lalu memasang integrasi jika pemeriksaan lulus. |
+| Instalasi sebelumnya berhasil | `WiraLink sudah berhasil dipasang. Tidak dipasang ulang.` |
+| Instalasi sebelumnya gagal | `Instalasi sebelumnya gagal dan perlu diperiksa. Tidak dipasang ulang.` |
+| Ada data instalasi tetapi hasilnya belum pasti | `Instalasi dilewati. Hasil instalasi sebelumnya belum dapat dipastikan.` |
+
+Pada tiga kondisi terakhir, hasil langsung tampil tanpa perintah tambahan. Kode keluar `1`
+berarti percobaan pemasangan baru dilewati. Hasil berasal dari catatan aktivasi lokal;
+koneksi panel dan login VPN pelanggan tetap perlu diuji terpisah.
 
 - Kedua *public key* bersifat tetap dan dapat dipakai ulang di semua VPS baru.
   **Private key backup tetap off-node; private key SSH panel tetap di host panel.**
@@ -56,7 +58,7 @@ menyimpan encrypted baseline, lalu menjalankan unit systemd
 Status `submitted` bukan `activated`. Disconnect, error, atau stage yang sudah
 ada bukan izin replay: periksa `status` dan receipt yang dipertahankan.
 
-Pada build lokal setelah rilis di atas, `quickstart` menampilkan progres empat tahap
+Pada pemasangan baru, `quickstart` menampilkan progres empat tahap
 dan `status` memberikan ringkasan berbahasa Indonesia jika dijalankan di terminal.
 `[TUNGGU]` berarti hasil aktivasi belum tersedia; `[PERIKSA]` bukan izin mengulang
 instalasi. `activated` berarti instalasi berhasil; `readyForSales: false` adalah
