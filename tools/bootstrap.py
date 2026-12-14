@@ -184,7 +184,7 @@ def node_registration_info(*, settings_path=None, lab_root=None, machine_id_path
     source = policy_path if (os.path.isfile(policy_path) and not os.path.islink(policy_path)) else sp
     try:
         loaded = json.loads(source.read_text(encoding='utf-8'))
-        for field in ('host', 'nodeId'):
+        for field in ('host', 'nodeId', 'installationId'):
             if isinstance(loaded.get(field), str) and loaded[field]:
                 info[field] = loaded[field]
     except (OSError, ValueError):

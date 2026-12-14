@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from quota_accounting import validate_checkpoint, checkpoint_identity
+from managed_expiry_inventory import MAX_ACCOUNTS
 
 
 def require(ok, code='QUOTA_RECONCILIATION_REQUIRED'):
@@ -49,7 +50,7 @@ def prepare_create(request, account_path, policy_path):
     policy = json.loads(policy_path.read_text())
     require(policy.get('quotaCollectorExclusive') is True, 'QUOTA_EXCLUSIVE_COLLECTOR_REQUIRED')
     enrolled = policy.get('quotaEntitlements', {})
-    require(isinstance(enrolled, dict) and entitlement not in enrolled and len(enrolled) < 100)
+    require(isinstance(enrolled, dict) and entitlement not in enrolled and len(enrolled) < MAX_ACCOUNTS)
     ledger_path = account_path.parent / ('quota-' + entitlement + '.json')
     require(not ledger_path.exists() and not account_path.exists())
     return {'policy': policy, 'policyPath': policy_path, 'entitlementId': entitlement,

@@ -15,6 +15,7 @@ import stat
 import managed_expiry_inventory as inventory
 from recovery_guard import validate_snapshot
 from activation_validity import confirmed_expiry
+from create_guard import vacant_namespace
 
 LOCK = Path('/run/lock/wiralink-vpn.lock')
 MAX_RECORD = 4 * 1024 * 1024
@@ -98,7 +99,7 @@ def load(state):
     raw = read(state / inventory.FILENAME)  # Missing authority is never bootstrapped.
     current = json.loads(raw)
     paths = list(state.glob('account-*.json'))
-    require(len(paths) <= 1000, 'INVENTORY_BOUND')
+    require(len(paths) <= inventory.MAX_ACCOUNTS, 'INVENTORY_BOUND')
     accounts = {p.name[len('account-'):-5]: read(p) for p in paths}
     inventory.validate(current, accounts)
     return raw, current, accounts
@@ -161,6 +162,12 @@ def create(policy, state, lock_fd, request, dispatch):
     require(not os.path.lexists(completion), 'COMPLETION_EXISTS')
     require(identity not in current['entries'] and identity not in accounts, 'IDENTITY_RESERVED')
     inventory.assert_create_namespace(current, request['protocol'], request.get('username'))
+    # Complete read-only preflight before publishing the node-wide fence. The
+    # dispatch callback repeats these checks inside bridge.execute() only after
+    # the pending marker and dispatching receipt exist; a deterministic rejection
+    # there would leave that fence blocking every unrelated mutation forever.
+    require(len(current['entries']) < inventory.MAX_ACCOUNTS and len(accounts) < inventory.MAX_ACCOUNTS, 'INVENTORY_BOUND')
+    vacant_namespace(request['protocol'], request['username'])
     intent = {'version': 1, 'phase': 'dispatching', 'commandId': command, 'entitlementId': identity,
               'protocol': request['protocol'], 'requestedUsername': request['username'],
               'requestSha256': request_hash(request), 'beforeSha256': inventory.digest(before),

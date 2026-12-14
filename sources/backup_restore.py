@@ -15,7 +15,7 @@ CONTEXT = b'wiralink-integration-state-v4'
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
-MAX_ENTRIES = 4096
+MAX_ENTRIES = 20000
 MAX_DEPTH = 8
 V3_STATE_DIRECTORIES = frozenset(('config-backups', 'quota-history', 'quota-reconciliation-history'))
 

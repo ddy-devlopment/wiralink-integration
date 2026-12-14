@@ -64,7 +64,7 @@ def enrolled(policy, state):
     require(not os.path.lexists(state / inventory.PENDING), 'PENDING_INVENTORY')
     current = json.loads(read_record(state / inventory.FILENAME))
     paths = {p.name: p for p in state.glob('account-*.json')}
-    require(len(paths) <= 1000, 'INVENTORY_BOUND')
+    require(len(paths) <= inventory.MAX_ACCOUNTS, 'INVENTORY_BOUND')
     accounts = {name[len('account-'):-5]: read_record(path) for name, path in paths.items()}
     checked = inventory.validate(current, accounts)
     history = None

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import uuid
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -95,7 +96,7 @@ def inventory(state_fd, version):
     return files, directories, metadata
 
 
-def collect(root=ROOT, version=4):
+def collect(root=ROOT, version=4, *, paired=False):
     """Read-only source snapshot under the same exclusive flock as VPN writers."""
     context(version)
     root_fd = open_directory(root)
@@ -151,11 +152,60 @@ def collect(root=ROOT, version=4):
             else:
                 payload.update(files=files, directories=directories, fileCount=len(files), totalBytes=sum(row['size'] for row in files), manifestSha256=manifest_hash(files, directories))
             validate_payload(payload, machine_id)
+            if paired:
+                if version != 4:
+                    raise ValueError('BACKUP_SCOPE_INVALID')
+                return seal_account_pair(payload, recipient)
             return payload, recipient
     finally:
         if lock_parent is not None:
             os.close(lock_parent)
         os.close(root_fd)
+
+
+def seal_account_pair(payload, recipient, filesystem=Path('/')):
+    """Called under collect's writer lock. No OS accounts or admin keys."""
+    from fresh_baseline import seal as seal_pair
+    from managed_expiry_inventory import FILENAME, PENDING, validate
+    files = {'integration/'+name: data for name, data in validate_payload(payload, payload['machineId'])[0]}
+    if 'integration/circuit-breaker.json' in files or 'integration/'+PENDING in files:
+        raise ValueError('BACKUP_STATE_UNCONFIRMED')
+    accounts = {k[len('integration/account-'):-5]: raw for k,raw in files.items()
+                if k.startswith('integration/account-') and k.endswith('.json')}
+    managed = validate(load_json(files['integration/'+FILENAME]), accounts)['managed']
+    paths = {'etc/xray/.lock.db', 'etc/xray/config.json'}
+    for eid in managed:
+        account = load_json(accounts[eid])
+        protocol, name = account['protocol'], account['username']
+        paths.add(f'etc/{protocol}/.{protocol}.db')
+        if account['access'] in ('active', 'resume'):
+            paths.add(f'etc/kyt/limit/{protocol}/ip/{name}')
+            if protocol != 'ssh':
+                paths.update((f'etc/{protocol}/{name}', f'etc/limit/{protocol}/{name}'))
+
+    def vendor(path):
+        file = filesystem/path
+        fd = open_directory(file.parent)
+        try:
+            return read_file(fd, file.name)
+        finally:
+            os.close(fd)
+
+    total = payload['totalBytes']
+    for path in sorted(paths):
+        data = vendor(path)
+        total += len(data)
+        if total > MAX_TOTAL_BYTES or len(files) >= MAX_ENTRIES:
+            raise ValueError('BACKUP_SIZE_INVALID')
+        files['vendor/'+path] = data
+    if any(vendor(path) != files['vendor/'+path] for path in paths):
+        raise ValueError('BACKUP_SOURCE_CHANGED')
+    identity = {k:payload[k] for k in ('nodeId','host','machineId','installationId','createdAt')}
+    identity.update(backupSetId=str(uuid.uuid4()), purpose='wiralink-account-pair-v1')
+    raw, _ = seal_pair({k:(v,0o600,0,0) for k,v in files.items()}, identity, recipient)
+    if len(raw) > MAX_PAYLOAD_BYTES:
+        raise ValueError('BACKUP_SIZE_INVALID')
+    return dict(status='encrypted', identity=identity, sha256=hashlib.sha256(raw).hexdigest(), archive=raw.decode())
 
 
 def main(argv=None):

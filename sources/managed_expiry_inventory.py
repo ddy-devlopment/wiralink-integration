@@ -9,6 +9,7 @@ import json
 import re
 
 PROTOCOLS = ('ssh', 'vmess', 'vless', 'trojan')
+MAX_ACCOUNTS = 1000
 SUFFIX = {'ssh': 'SSH', 'vmess': 'VM', 'vless': 'VL', 'trojan': 'TR'}
 FILENAME = 'managed-expiry-inventory.json'
 PENDING = 'managed-expiry-pending.json'
@@ -40,7 +41,7 @@ def validate(inventory, accounts):
     require(isinstance(inventory, dict) and set(inventory) == {'version', 'generation', 'entries'} and type(inventory['version']) is int and inventory['version'] == 1
             and type(inventory['generation']) is int and inventory['generation'] >= 0, 'FORMAT')
     entries = inventory['entries']
-    require(isinstance(entries, dict) and len(entries) <= 1000 and isinstance(accounts, dict), 'FORMAT')
+    require(isinstance(entries, dict) and len(entries) <= MAX_ACCOUNTS and isinstance(accounts, dict), 'FORMAT')
     names, active, retired, retained = set(), [], [], []
     for identity, entry in entries.items():
         require(isinstance(identity, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', identity), 'IDENTITY')

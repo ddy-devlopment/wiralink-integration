@@ -963,6 +963,13 @@ def main():
     require(len(raw) <= 65536)
     request = json.loads(raw)
     require(request.get('version') == 1)
+    if request.get('action') == 'account-backup':
+        from backup_export import collect
+        require(set(request) == {'version', 'action', 'nodeId'} and STATE == POLICY.parent/'state')
+        require(json.loads(POLICY.read_bytes())['nodeId'] == request['nodeId'])
+        backup = collect(POLICY.parent, 4, paired=True)
+        require(backup['identity']['nodeId'] == request['nodeId'])
+        return backup
     if request.get('action') == 'capabilities':
         return {'status': 'success', 'version': 1, 'absoluteExpiry': True, 'activationValidity': True, 'exactUserDelete': True, 'receiptLookup': True, 'credentialStdin': True, 'observation': True, 'recoverySnapshot': True, 'automaticCleanup': False}
     if request.get('action') == 'dispatchPolicy':
@@ -976,9 +983,16 @@ def main():
             verify_vendor_manifest(Path(policy['vendorManifest']))
             from xray_loaded_config import legacy_writer_guard
             legacy_writer_guard(STATE)
+            actions = [action for action in ('create', 'renew', 'repair', 'revoke', 'suspend', 'resume')
+                       if action in policy.get('allowedActions', [])]
+            extra = {}
+            if policy.get('replacementRestoreEnabled') is True and 'replacement-restore' in policy.get('allowedActions', []):
+                from replacement_batch import verified_selection
+                extra['replacementSelectionHash'] = verified_selection(policy, POLICY.parent, STATE)
+                actions.append('replacement-restore')
             return {'status': 'success', 'version': 1, 'host': host, 'machineId': machine,
-                    'actions': [action for action in ('create', 'renew', 'repair', 'revoke', 'suspend', 'resume')
-                                if action in policy.get('allowedActions', [])]}
+                    'nodeId': policy['nodeId'], 'installationId': policy['installationId'],
+                    'actions': actions, **extra}
     if request.get('action') == 'health':
         services = {name: subprocess.run(['systemctl', 'is-active', '--quiet', name], timeout=5).returncode == 0 for name in ['ssh', 'dropbear', 'xray', 'nginx', 'haproxy', 'apisellvpn', 'slowdns']}
         xray = all(services[name] for name in ['xray', 'nginx', 'haproxy'])
@@ -1061,6 +1075,9 @@ def main():
         if not service_ok():
             result['access'] = 'unknown'
             result['reason'] = 'SERVICE_UNHEALTHY'
+        if (not restriction_path.exists() and account.get('access') == 'active'
+                and result['access'] == 'normal' and result['recovery'] == 'complete'):
+            result['restrictionConfirmed'] = True
         return result
     require(request.get('protocol') in MARKERS)
     for key in ['commandId', 'entitlementId']:
@@ -1076,6 +1093,11 @@ def main():
     require(request['action'] in policy.get('allowedActions', []))
     if policy.get('vendorManifest'):
         verify_vendor_manifest(Path(policy['vendorManifest']))
+    if request['action'] == 'replacement-restore':
+        with mutation_lock():
+            from replacement_restore import handle_restore
+            request_digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+            return handle_restore(sys.modules[__name__], request, request_hash=request_digest)
     require('quotaEnrollment' in request or not (STATE / 'circuit-breaker.json').exists())
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with mutation_lock():

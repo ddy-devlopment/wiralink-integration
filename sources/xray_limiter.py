@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 import bridge
+from managed_expiry_inventory import MAX_ACCOUNTS
 from restriction_state import active_reasons, may_unlock, terminal
 from vendor_guard import verify_vendor_manifest
 
@@ -66,7 +67,7 @@ def observations(text, usernames, now, zone):
 
 def enrolled(policy, state):
     ids = policy.get('xrayLimiterEntitlements', [])
-    bridge.require(isinstance(ids, list) and len(ids) <= 1000)
+    bridge.require(isinstance(ids, list) and len(ids) <= MAX_ACCOUNTS)
     identities, names, result = set(), set(), []
     for identity in ids:
         bridge.require(isinstance(identity, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', identity) and identity not in identities)

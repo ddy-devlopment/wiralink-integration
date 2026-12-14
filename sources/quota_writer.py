@@ -15,6 +15,7 @@ import re
 import subprocess
 import uuid
 import bridge
+from managed_expiry_inventory import MAX_ACCOUNTS
 from quota_accounting import apply_sample, checkpoint_identity, exhausted, validate_checkpoint
 from quota_stats import epoch, sample, sample_new_account
 from recovery_guard import guard
@@ -37,7 +38,7 @@ def legacy_source(source, usernames):
 
 def enrolled(policy, state):
     records = policy.get('quotaEntitlements', {})
-    if not isinstance(records, dict) or len(records) > 100:
+    if not isinstance(records, dict) or len(records) > MAX_ACCOUNTS:
         raise ValueError('QUOTA_ENROLLMENT_INVALID')
     result, names = [], set()
     for identity, username in records.items():

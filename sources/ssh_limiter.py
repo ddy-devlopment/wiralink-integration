@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import bridge
+from managed_expiry_inventory import MAX_ACCOUNTS
 from recovery_guard import guard
 from restriction_state import may_unlock
 from ssh_sessions import observe_sessions, observe_session_report
@@ -36,7 +37,7 @@ def enrolled(policy, state):
     Merely sharing a prefix with an enrolled name grants no scanner ownership.
     """
     ids = policy.get('sshLimiterEntitlements', [])
-    bridge.require(isinstance(ids, list) and len(ids) <= 100)
+    bridge.require(isinstance(ids, list) and len(ids) <= MAX_ACCOUNTS)
     identities, names, accounts = set(), set(), []
     for identity in ids:
         bridge.require(isinstance(identity, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', identity)
