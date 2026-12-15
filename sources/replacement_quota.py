@@ -14,7 +14,7 @@ from quota_reconciliation import state_fingerprint
 
 
 def verify_replacement_quota(entitlement_id, account, *, archived, panel,
-                             limit_bytes, vendor_limit, vendor_usage):
+                             limit_bytes, vendor_limit, vendor_usage, exhausted=False):
     period = account.get('quotaPeriodId')
     if (account.get('protocol') != 'vmess' or account.get('access') not in ('active', 'resume')
             or not isinstance(period, str) or not period.strip()):
@@ -30,7 +30,7 @@ def verify_replacement_quota(entitlement_id, account, *, archived, panel,
     if (type(limit_bytes) is not int or type(vendor_limit) is not int or limit_bytes <= 0
             or limit_bytes != vendor_limit or type(vendor_usage) is not int
             or not 0 <= vendor_usage - used <= min(limit_bytes // 1000, 1024**2)
-            or vendor_usage >= limit_bytes):
+            or (vendor_usage >= limit_bytes and not (exhausted and vendor_usage == used))):
         raise ValueError('REPLACEMENT_QUOTA_USAGE_OR_LIMIT_CONFLICT')
     # Equal usage alone does not prove equal baselines for the next sample.
     if archived != panel:

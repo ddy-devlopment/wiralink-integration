@@ -175,6 +175,9 @@ def provision(bridge, bundle):
         require(policy['replacementSelection'] == pins and policy['replacementAuthority'] == scope)
         return verified_selection(policy, root, state)
     require(not enrollment.load(state)[1]['entries'])
+    if policy.get('panelRecoveryEnabled'):
+        from replacement_restore import panel_status
+        require(panel_status(bridge,policy)=='empty')
     for row in rows:
         require(bridge.cutoff(row['protocol'],row['expiresAt']) == row['providerExpiryDate'])
     vmess = next((c['account'] for c in capsules if c['account']['protocol']=='vmess'), None)

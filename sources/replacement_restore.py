@@ -9,9 +9,10 @@ import copy
 import base64
 import json
 import os
+import re
 import stat
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 import managed_expiry_enrollment as enrollment
@@ -24,6 +25,88 @@ from xray_loaded_config import legacy_writer_guard
 
 def _uuid(value):
     require(isinstance(value, str) and str(uuid.UUID(value)) == value)
+
+
+def panel_status(bridge, policy):
+    """The vendor can create customers outside the managed inventory."""
+    if policy.get('panelRecoveryEnabled') is not True or 'replacementSelection' in policy:
+        return 'disabled'
+    state = bridge.STATE
+    _, current, _ = enrollment.load(state)
+    pinned = 'panelSelectionHash' in policy
+    known = {(v['protocol'], v['username']) for v in current['entries'].values()}
+    if (not pinned and (known or any(state.glob('command-*.json')))) or os.path.lexists(state/inventory.PENDING):
+        return 'occupied'
+    for protocol in bridge.MARKERS:
+        folder = Path('/etc')/protocol
+        db = folder/('.'+protocol+'.db')
+        if db.exists():
+            for line in db.read_text().splitlines():
+                fields = line.split()
+                if fields and fields[0] in bridge.MARKERS.values() and (len(fields)<2 or (protocol,fields[1]) not in known):
+                    return 'occupied'
+        limits = Path('/etc/kyt/limit')/protocol/'ip'
+        if limits.exists() and any((protocol,x.name) not in known for x in limits.iterdir() if x.is_file()):
+            return 'occupied'
+    for path in (Path('/etc/xray/.lock.db'),Path('/etc/xray/.userall.db')):
+        if path.exists():
+            for fields in map(str.split,path.read_text().splitlines()):
+                if fields and fields[0] in bridge.MARKERS.values() and (len(fields)<2 or not any(name==fields[1] for _,name in known)):
+                    return 'occupied'
+    config = json.loads('\n'.join(line for line in bridge.CONFIG.read_text().splitlines() if not line.lstrip().startswith(('#','//'))))
+    for inbound in config['inbounds']:
+        clients = inbound.get('settings',{}).get('clients',[])
+        if sum('email' not in client for client in clients)>1 or any('email' in client and (inbound['protocol'],client['email']) not in known for client in clients):
+            return 'occupied'
+    return 'pinned' if pinned else 'empty'
+
+
+def panel_material(bridge, policy, request, scope):
+    proof = request['recovery']
+    require(set(proof)=={'holds','unlockAt','progress','refresh','selectionHash'} and re.fullmatch('[a-f0-9]{64}',proof['selectionHash']))
+    holds = proof['holds']
+    require(holds==sorted(set(holds)) and set(holds)<={'admin','expiry','quota','ip_limit'})
+    require(('ip_limit' in holds)==(proof['unlockAt'] is not None))
+    if 'ip_limit' in holds:
+        require(datetime.fromisoformat(proof['unlockAt'].replace('Z','+00:00')).tzinfo is not None)
+    deadline = datetime.fromisoformat(request['expiresAt'].replace('Z','+00:00'))
+    now = datetime.now(timezone.utc)
+    require(deadline.tzinfo is not None and (deadline<=now)==('expiry' in holds) and deadline>=now-timedelta(days=30))
+    protocol, name, key = request['protocol'],request['username'],request['panelCredential']
+    local = deadline.astimezone(timezone.utc if protocol=='ssh' else bridge.WIB)
+    expiry = (local.date()+timedelta(days=int(bool(local.hour or local.minute or local.second or local.microsecond)))).isoformat()
+    require(expiry==request['providerExpiryDate'] and type(request['ipLimit']) is int and 0<=request['ipLimit']<=2147483647)
+    account = dict(protocol=protocol,username=name,expiry=expiry,access='active',entitlementExpiresAt=request['expiresAt'],data={'password':key})
+    if protocol=='vmess':
+        _uuid(key)
+        require(sorted(request['anchors'])==sorted(['#vmess','#vmessgrpc','#vmesshttpupgrade','#vmesxhttp']))
+        entry = '},'+json.dumps(dict(id=key,alterId=0,email=name),separators=(',',': '))[:-1]+'\n'
+        account.update(data={'uuid':key},blocks=[dict(anchor=a,marker=f'### {name} {expiry}\n',entry=entry) for a in request['anchors']])
+    validate_snapshot(account)
+    quota = None
+    limit = request['quotaBytes']
+    if limit is not None:
+        require(protocol=='vmess' and type(limit) is int and 0<limit<=8388607*2**30 and limit%2**30==0)
+        require(type(proof['progress']) is int and type(proof['refresh']) is int and 0<=proof['progress']<proof['refresh'])
+        checkpoint = request['panelCheckpoint']
+        raw = inventory.canonical(checkpoint)
+        require(state_fingerprint(raw)==request['quotaStateFingerprint'] and checkpoint['usedBytes']==request['usedBytes'])
+        account.update(quotaPeriodId=request['quotaPeriodId'],quotaProgressDays=proof['progress'],quotaRefreshDays=proof['refresh'])
+        quota = dict(panel=checkpoint,limit_bytes=limit,vendor_limit=limit,vendor_usage=request['usedBytes'],exhausted='quota' in holds)
+        verify_replacement_quota(request['entitlementId'],account,archived=checkpoint,**quota)
+        quota.update(archivedBase64=base64.b64encode(raw).decode(),expected_fingerprint=state_fingerprint(raw))
+    else:
+        require(proof['progress'] is None and proof['refresh'] is None and 'quota' not in holds)
+    status = panel_status(bridge,policy)
+    require(status in ('empty','pinned') and all(policy.get(k)==scope[k] for k in ('host','nodeId','installationId','machineId')))
+    require(scope['sourceId']!=scope['nodeId'] and not os.path.lexists(bridge.STATE/'circuit-breaker.json'))
+    if status=='pinned':
+        require(policy['replacementAuthority']==scope and policy['panelSelectionHash']==proof['selectionHash'])
+    else:
+        require('replacementAuthority' not in policy)
+        policy.update(replacementAuthority=scope,panelSelectionHash=proof['selectionHash'])
+        enrollment.write(bridge.POLICY,policy)
+    return dict(account=account,quota=quota)
 
 
 def _selected_material(bridge, policy, eid, command):
@@ -47,21 +130,28 @@ def _replacement_request(bridge, request, policy, scope):
     the node's pinned replacement authority; a caller cannot choose a path or
     a different identity through this action.
     """
-    required = {'version','action','commandId','installationId','backupSetId','sourceId','sourceRevision',
+    evidence = 'panelFenceId' if 'recovery' in request and 'panelFenceId' in request else 'backupSetId'
+    required = {'version','action','commandId','installationId',evidence,'sourceId','sourceRevision',
                 'host','port','machineId','publicKey','entitlementId','nodeId','protocol','remoteUsername',
                 'providerExpiryDate','expiresAt','ipLimit','quotaBytes','username','targetExpiresAt','panelCredential'}
-    if request.get('protocol') == 'vmess':
+    if 'recovery' in request:
+        required.add('recovery')
+        if request['protocol']=='vmess':
+            required.add('anchors')
+    if request.get('protocol') == 'vmess' and ('recovery' not in request or request['quotaBytes'] is not None):
         required.update(('usedBytes','quotaPeriodId','quotaStateFingerprint','panelCheckpoint'))
     require(set(request) == required and request['version'] == 1 and request['action'] == 'replacement-restore')
-    for key in ('commandId','installationId','backupSetId','sourceId','entitlementId','nodeId'):
+    for key in ('commandId','installationId',evidence,'sourceId','entitlementId','nodeId'):
         _uuid(request[key])
     require(request['sourceId'] == scope['sourceId'] and request['nodeId'] == scope['nodeId']
-            and request['installationId'] == scope['installationId'] and request['backupSetId'] == scope['backupSetId']
+            and request['installationId'] == scope['installationId'] and request[evidence] == scope[evidence]
             and request['sourceRevision'] == scope['sourceRevision'] and request['host'] == scope['host']
             and request['machineId'] == scope['machineId'] and request['protocol'] in ('ssh','vmess')
             and request['remoteUsername'] == request['username'] and request['expiresAt'] == request['targetExpiresAt'])
     require(type(request['port']) is int and request['port'] == scope['port'] and request['publicKey'] == scope['publicKey']
             and type(request['sourceRevision']) is int)
+    if 'recovery' in request:
+        return panel_material(bridge,policy,request,scope)
     material = _selected_material(bridge,policy,request['entitlementId'],request['commandId'])
     require(isinstance(material, dict) and set(material) == {'authority','entitlementId','commandId','account',
         'providerExpiryDate','expiresAt','ipLimit','archivedIpLimit','quota'})
@@ -154,7 +244,8 @@ def _restore_ssh_closed(bridge, account):
 
 def _activate(bridge, account, request, record):
     protocol, username = account['protocol'], account['username']
-    quota = record['quota']
+    holds=request.get('recovery',{}).get('holds',[])
+    quota = record['quota'] or dict(limitBytes=0,usedBytes=0)
     if protocol == 'vmess':
         limit_bytes = quota['limitBytes']
         used_bytes = quota['usedBytes']
@@ -170,6 +261,17 @@ def _activate(bridge, account, request, record):
         require((Path('/etc/limit') / protocol / username).read_text() == str(used_bytes))
         from replacement_vmess_candidate import build_candidate, verify_loaded_users
         candidate = build_candidate(bridge.CONFIG.read_text(), account, account['expiry'])
+        if holds:
+            verify_loaded_users(candidate,account,before_activation=True)
+            if bridge.vendor_engine()[0]:
+                path,lines,matches=bridge.vendor_lock_row(account)
+                require(not matches)
+                lines.insert(lines.index('#vmess\n')+1,f"### {username} {account['expiry']} {account['data']['uuid']}\n")
+                _write_text(path,''.join(lines))
+                require(len(bridge.vendor_lock_row(account)[2])==1)
+                account['vendorLockOwned']=True
+            require(not bridge.observed(protocol,username)['present'])
+            return {'expiry':account['expiry']}
         _publish_config(bridge, candidate, lambda: require(bridge.cutoff(protocol,request['expiresAt']) == account['expiry']))
         verify_loaded_users(candidate,account)
     else:
@@ -177,12 +279,17 @@ def _activate(bridge, account, request, record):
         _write_text(Path('/etc/kyt/limit') / protocol / 'ip' / username, str(request['ipLimit']))
         bridge.update_db(protocol, username, account['expiry'], request['ipLimit'], 0, account)
         bridge.verify_limits(protocol, username, request['ipLimit'], 0)
-        require(bridge.cutoff(protocol,request['expiresAt']) == account['expiry'])
+        if holds:
+            account['sshLockFingerprint']=bridge.fingerprint('!'+bridge.shadow_hash(username))
+            bridge.run(['usermod','-L',username])
+            require(bridge.owned_lock(account))
+        else:
+            require(bridge.cutoff(protocol,request['expiresAt']) == account['expiry'])
         bridge.run(['usermod', '-e', account['expiry'], username])
     require(bridge.observed(protocol, username).get('present') is True
             and bridge.observed(protocol, username).get('expiry') == account['expiry'])
     bridge.verify_limits(protocol, username, request['ipLimit'], 0 if protocol == 'ssh' else quota_gib)
-    require(bridge.guard(account, bridge.CONFIG) == 'present')
+    require(bridge.guard(account, bridge.CONFIG,allow_locked=bool(holds)) == 'present')
     observed = bridge.observed(protocol, username)
     require(observed.get('present') is True and observed.get('expiry') == account['expiry'])
     return observed
@@ -221,18 +328,31 @@ def handle_restore(bridge, request, *, request_hash):
     machine = Path('/etc/machine-id').read_text().strip()
     validate(policy, machine)
     scope = policy.get('replacementAuthority')
-    require(policy.get('replacementRestoreEnabled') is True and isinstance(scope, dict)
-            and 'replacement-restore' in policy.get('allowedActions', []))
+    require(policy.get('mutations') is True and policy.get('managedExpiryEnabled') is True and not os.path.lexists(bridge.STATE/'circuit-breaker.json'))
+    legacy_writer_guard(bridge.STATE)
+    verify_vendor_manifest(Path(policy['vendorManifest']))
+    evidence = 'panelFenceId' if 'recovery' in request and 'panelFenceId' in request else 'backupSetId'
+    if 'recovery' in request:
+        require(policy.get('panelRecoveryEnabled') is True)
+        scope={k:request[k] for k in ('host','port','machineId','installationId','nodeId','sourceId','sourceRevision',evidence,'publicKey')}
+    else:
+        require(policy.get('replacementRestoreEnabled') is True and isinstance(scope, dict)
+                and 'replacement-restore' in policy.get('allowedActions', []))
     material = _replacement_request(bridge, request, policy, scope)
     account = material['account']
     verify_vendor_manifest(Path(policy['vendorManifest']))
     protocol, username, _ = validate_snapshot(account)
     verify_retired_absence(account, bridge.CONFIG)
     quota = material['quota']
-    if protocol == 'vmess':
+    if quota is not None:
         quota = dict(quota)
         quota['archived_raw'] = base64.b64decode(quota.pop('archivedBase64'), validate=True)
-        from replacement_vmess_candidate import build_candidate, verify_loaded_users
+    if protocol=='vmess':
+        from replacement_vmess_candidate import build_candidate, verify_loaded_users, tagged_baseline
+        original=bridge.CONFIG.read_text()
+        tagged=tagged_baseline(original,account)
+        if tagged!=original:
+            _publish_config(bridge,tagged,lambda:require(bridge.CONFIG.read_text()==original))
         candidate = build_candidate(bridge.CONFIG.read_text(), account, account['expiry'])
         verify_loaded_users(candidate,account,before_activation=True)
     command_path = bridge.STATE / ('command-' + request['commandId'] + '.json')
@@ -240,25 +360,46 @@ def handle_restore(bridge, request, *, request_hash):
     record = stage(bridge.STATE, bridge.POLICY, bridge._LOCK_FD, authority=scope,
                        command=request['commandId'], entitlement=request['entitlementId'], account=account,
                        expires_at=request['expiresAt'], ip_limit=request['ipLimit'], archived_ip_limit=request['ipLimit'],
-                       quota=quota)
+                       quota=quota,recovery=request.get('recovery'))
     fence = bridge.STATE / 'circuit-breaker.json'
     intent = enrollment.read(fence)
     require(json.loads(intent)['commandId'] == request['commandId'])
     bridge.save(command_path, {'hash':request_hash,'status':'dispatching'})
     observed = _activate(bridge, account, request, record)
     result = {'action':'replacement-restore','commandId':request['commandId'],'installationId':scope['installationId'],
-                  'backupSetId':scope['backupSetId'],'sourceId':scope['sourceId'],'sourceRevision':scope['sourceRevision'],
+                  evidence:scope[evidence],'sourceId':scope['sourceId'],'sourceRevision':scope['sourceRevision'],
                   'host':scope['host'],'port':scope['port'],'machineId':scope['machineId'],'publicKey':request['publicKey'],
                   'entitlementId':request['entitlementId'],'nodeId':scope['nodeId'],'protocol':protocol,
                   'remoteUsername':username,'providerExpiryDate':observed['expiry'],'expiresAt':request['expiresAt'],
                   'access':'active','verified':True,'ipLimit':request['ipLimit'],
                   'quotaBytes':request['quotaBytes']}
-    if protocol == 'vmess':
+    if 'recovery' in request:
+        result['recovery']=request['recovery']
+        holds=request['recovery']['holds']
+        if holds:
+            from restriction_state import restrict,active_reasons
+            now=datetime.now(timezone.utc)
+            deadline=datetime.fromisoformat(request['expiresAt'].replace('Z','+00:00'))
+            journal=None
+            for reason in holds:
+                journal=restrict(journal,reason,now,deadline)
+            if 'ip_limit' in holds:
+                journal['ipUnlockAt']=request['recovery']['unlockAt']
+                if journal['reason']=='ip_limit': journal['unlockAt']=journal['ipUnlockAt']
+            journal.update(phase='confirmed',confirmedAt=now.isoformat(),commandId=request['commandId'],transition='suspend')
+            account['access']='expired' if 'expiry' in holds else 'suspend'
+            path=bridge.STATE/('account-'+request['entitlementId']+'.json')
+            enrollment.write(path,account)
+            restriction=path.with_name('restriction-'+path.name)
+            enrollment.write(restriction,journal)
+            require(sorted(active_reasons(json.loads(enrollment.read(restriction))))==holds and json.loads(enrollment.read(path))==account)
+            result['access']='locked'
+    if quota is not None:
         raw = enrollment.read(bridge.STATE / ('quota-' + request['entitlementId'] + '.json'))
         ledger = json.loads(raw)
         require(state_fingerprint(raw) == request['quotaStateFingerprint'] and ledger == request['panelCheckpoint'])
         result.update(usedBytes=ledger['usedBytes'], quotaPeriodId=ledger['periodId'],quotaStateFingerprint=state_fingerprint(raw))
-    require(enrollment.read(fence) == intent and bridge.cutoff(protocol,request['expiresAt']) == observed['expiry'])
+    require(enrollment.read(fence) == intent and (result['access']=='locked' or bridge.cutoff(protocol,request['expiresAt']) == observed['expiry']))
     publish_receipt(bridge.STATE,bridge._LOCK_FD,intent,request_hash,result)
     return result
 
@@ -306,11 +447,11 @@ def require(condition):
 
 
 def stage(state, policy_path, lock_fd, *, authority, command, entitlement, account,
-          expires_at, ip_limit, archived_ip_limit, quota=None):
+          expires_at, ip_limit, archived_ip_limit, quota=None, recovery=None):
     enrollment.assert_held_lock(lock_fd)
     legacy_writer_guard(state)
     for identifier in (command, entitlement, authority['nodeId'], authority['installationId'],
-                       authority['sourceId'], authority['backupSetId']):
+                       authority['sourceId'], authority['panelFenceId' if recovery and 'panelFenceId' in authority else 'backupSetId']):
         require(str(uuid.UUID(identifier)) == identifier)
     require(authority['sourceId'] != authority['nodeId'])
     policy_raw = enrollment.read(policy_path)
@@ -320,11 +461,11 @@ def stage(state, policy_path, lock_fd, *, authority, command, entitlement, accou
             and policy.get('mutations') is True and not os.path.lexists(state / inventory.PENDING))
     protocol, name, _ = validate_snapshot(account)
     deadline = datetime.fromisoformat(expires_at.replace('Z','+00:00'))
-    require(deadline.tzinfo is not None and deadline > datetime.now(timezone.utc)
+    require(deadline.tzinfo is not None and (deadline > datetime.now(timezone.utc) or (recovery and 'expiry' in recovery['holds']))
             and protocol in ('vmess','ssh') and account.get('access') in ('active','resume')
             and account.get('entitlementExpiresAt') is not None
             and datetime.fromisoformat(account['entitlementExpiresAt'].replace('Z','+00:00')) == deadline
-            and type(ip_limit) is int and type(archived_ip_limit) is int and ip_limit == archived_ip_limit and ip_limit > 0)
+            and type(ip_limit) is int and type(archived_ip_limit) is int and ip_limit == archived_ip_limit and ip_limit >= (0 if recovery else 1))
     before, current, accounts = enrollment.load(state)
     require(entitlement not in current['entries'] and all(entry['username'] != name for entry in current['entries'].values()))
     after = copy.deepcopy(current)
@@ -336,13 +477,13 @@ def stage(state, policy_path, lock_fd, *, authority, command, entitlement, accou
     limiter = 'sshLimiterEntitlements' if protocol == 'ssh' else 'xrayLimiterEntitlements'
     ids = next_policy[limiter]
     require(isinstance(ids,list) and entitlement not in ids and len(ids) < inventory.MAX_ACCOUNTS)
-    ids.append(entitlement)
-    if protocol == 'vmess':
+    if ip_limit or (recovery and 'ip_limit' in recovery['holds']): ids.append(entitlement)
+    if protocol == 'vmess' and (not recovery or quota is not None):
         require(quota is not None and next_policy.get('quotaCollectorExclusive') is True)
         archived_raw = quota['archived_raw']
         require(type(archived_raw) is bytes and len(archived_raw) <= 65536 and
                 state_fingerprint(archived_raw) == quota['expected_fingerprint'])
-        verify_replacement_quota(entitlement, account, archived=json.loads(archived_raw),
+        verify_replacement_quota(entitlement, account, archived=json.loads(archived_raw),exhausted=bool(recovery and 'quota' in recovery['holds']),
                                  **{k:quota[k] for k in ('panel','limit_bytes','vendor_limit','vendor_usage')})
         collectors = next_policy['quotaEntitlements']
         require(isinstance(collectors,dict) and entitlement not in collectors and name not in collectors.values() and len(collectors)<inventory.MAX_ACCOUNTS)

@@ -22,6 +22,7 @@ from vendor_guard import verify_vendor_manifest
 from restriction_state import restrict, authorize_resume, terminal, active_reasons, clear_reasons
 from ssh_access import shadow_hash, fingerprint, owned_lock
 from create_guard import vacant_namespace
+import ssh_sessions
 import activation_validity
 
 BASE = Path('/usr/bin/api-serversellvpn')
@@ -502,6 +503,114 @@ def writer_guard():
         legacy_writer_guard(STATE)
 
 
+def preflight(request, account_path):
+    """Read-only deterministic validation for the receipt path, under the held lock.
+
+    execute() repeats these exact checks after main() publishes the dispatching
+    receipt. A check that fails here would otherwise leave a receipt that
+    permanently fences the managed node queue (managed_expiry_history.check_commands
+    and managed_expiry.prepare treat every non-succeeded receipt as PENDING_COMMAND).
+    Only pre-dispatch validation is mirrored: once execute()'s first mutation
+    begins, a failure is genuinely ambiguous and must keep the dispatching fence.
+
+    Keep in sync with execute()/execute_account() create/renew branches. Any new
+    deterministic pre-mutation check added there must appear here too, or
+    deterministically rejected commands will fence the node again.
+    """
+    writer_guard()
+    action = request['action']
+    if action not in ('create', 'renew'):
+        return
+    restriction_path = account_path.with_name('restriction-' + account_path.name)
+    current = json.loads(restriction_path.read_text()) if restriction_path.exists() else None
+    account = json.loads(account_path.read_text()) if account_path.exists() else None
+    require_nonterminal(request, account, current)
+    now = dt.datetime.now(dt.timezone.utc)
+    if activation_validity.relative(request):
+        if action == 'renew':
+            previous = account or request.get('snapshot')
+            require(previous is not None)
+            if activation_validity.instant(previous.get('entitlementExpiresAt')) > now:
+                raise ValueError('ACTIVATION_RENEWAL_REQUIRES_EXPIRED_ACCOUNT')
+        # The checkout date is only an estimate; validate the same provisional
+        # vendor deadline execute() will use after this recomputation.
+        request = dict(request, targetExpiresAt=activation_validity.receipt(request, now)['expiresAt'])
+    protocol, username = request['protocol'], request['username']
+    if action == 'create':
+        require(account is None and re.fullmatch(r'[A-Za-z0-9_]{3,20}', username))
+        from quota_reset import initial_progress, prepare_create
+        initial_progress(request)
+        prepare_create(request, account_path, POLICY)
+        vacant_namespace(protocol, username)
+        expiry = cutoff(protocol, request['targetExpiresAt'])
+        days = (dt.date.fromisoformat(expiry) - dt.datetime.now(WIB).date()).days
+        require(1 <= days <= 366)
+        ip, quota = request['ipLimit'], request['quotaGiB']
+        require(type(ip) is int and 0 <= ip <= 2147483647 and type(quota) is int and 0 <= quota <= 8388607)
+        require(protocol != 'ssh' or quota == 0)
+        if protocol == 'ssh':
+            require(re.fullmatch(r'[A-Za-z0-9@#$!_-]{6,32}', request.get('password', '')))
+        script = BASE / ('create_' + protocol + '.sh.wiralink-original')
+        require(vendor_engine()[0] is not None or script.is_file())
+        return
+    # Renew: mirror execute()'s transition validation and execute_account()'s
+    # renewal gate up to their first mutations (restriction intent / quota reset).
+    if current:
+        require(current.get('phase') == 'confirmed')
+    target_restriction = None
+    if current is not None:
+        require(account_path.is_file())
+        account = json.loads(account_path.read_text())
+        require(account['username'] == username and account['protocol'] == protocol)
+        engine, _ = vendor_engine()
+        guard(account, CONFIG, allow_locked=((account['protocol'] == 'ssh' and owned_lock(account))
+                                             or bool(engine and account.get('vendorLockOwned'))))
+        if current and current.get('phase') != 'confirmed':
+            raise ValueError('RESTRICTION_UNCONFIRMED')
+        expiry = dt.datetime.fromisoformat(request['targetExpiresAt'].replace('Z', '+00:00'))
+        require(expiry.tzinfo is not None and expiry > now)
+        target_restriction = clear_reasons(current, ['expiry', 'quota'] if request.get('resetUsage') is True else ['expiry'], expiry)
+    if account is not None and request.get('snapshot'):
+        local_identity = validate_snapshot(account)
+        supplied_identity = validate_snapshot(request['snapshot'])
+        if local_identity != supplied_identity:
+            raise RecoveryConflict('RECOVERY_DATA_MISMATCH')
+    if account is None and request.get('snapshot'):
+        account = request.get('snapshot')
+        validate_snapshot(account)
+        require(account['username'] == username and account['protocol'] == protocol)
+        require(account.get('access') not in ['revoke', 'suspend'])
+    require(account and account['username'] == username and account['protocol'] == protocol)
+    own_ssh_lock = protocol == 'ssh' and bool(account.get('sshLockFingerprint')) and owned_lock(account)
+    engine, _ = vendor_engine()
+    guard(account, CONFIG, allow_locked=own_ssh_lock or bool(engine and account.get('vendorLockOwned')))
+    require(account['access'] != 'revoke')
+    if target_restriction is None:
+        target_restriction = clear_reasons(current, ['expiry'])
+    if account.get('access') == 'suspend' and not active_reasons(current):
+        raise ValueError('RESTRICTION_UNCONFIRMED')
+    from quota_reset import prepare_renewal
+    quota_plan = prepare_renewal(request, account, account_path)
+    if request.get('resetUsage') is True:
+        target_restriction = clear_reasons(target_restriction, ['quota'])
+    held = bool(active_reasons(target_restriction))
+    expiry = cutoff(protocol, request['targetExpiresAt'])
+    require(expiry >= account['expiry'])
+    require((dt.date.fromisoformat(expiry) - dt.datetime.now(WIB).date()).days <= 366)
+    ip, quota = request['ipLimit'], request['quotaGiB']
+    require(type(ip) is int and 0 <= ip <= 2147483647 and type(quota) is int and 0 <= quota <= 8388607)
+    require(protocol != 'ssh' or quota == 0)
+    if protocol != 'ssh' and quota > 0:
+        if quota_plan is None:
+            require(observed(protocol, username)['present'])
+            require(account['expiry'] > dt.datetime.now(WIB).date().isoformat())
+        usage_path = Path('/etc/limit') / protocol / username
+        require(usage_path.is_file() and re.fullmatch(r'\d+', usage_path.read_text().strip()))
+        if quota_plan is not None and not request.get('resetUsage'):
+            current_limit = Path('/etc') / protocol / username
+            require(current_limit.is_file() and current_limit.read_text().strip() == str(quota * 1024 ** 3))
+
+
 def execute(request, account_path):
     """Persist restriction intent before access changes; crashes never imply unlock."""
     writer_guard()
@@ -576,7 +685,32 @@ def execute(request, account_path):
         current.update(phase='confirmed', confirmedAt=dt.datetime.now(dt.timezone.utc).isoformat())
         save(restriction_path, current)
         result.update(restrictions=sorted(active_reasons(current)), restrictionPhase=current['phase'])
+    if action in ('create','renew') and result.get('snapshot'):
+        result['observation'] = fulfillment_evidence(request,account_path,result['snapshot'],current)
     return result
+
+def fulfillment_evidence(request,path,account,current):
+    """Freeze the verified generation inside the same command receipt."""
+    from quota_reconciliation import state_fingerprint
+    from quota_accounting import validate_checkpoint, checkpoint_identity
+    holds=sorted(active_reasons(current))
+    require(not current or current.get('phase')=='confirmed')
+    require(account['access']==('suspend' if holds else 'active'))
+    reason={'admin':'ADMIN_SUSPEND','quota':'QUOTA_EXHAUSTED','ip_limit':'IP_LIMIT_EXCEEDED'}
+    evidence=dict(status='success',observedAt=dt.datetime.now(dt.timezone.utc).isoformat(),
+                  present=not holds or account['protocol']=='ssh',expiry=account['expiry'],
+                  access='locked' if holds else 'normal',reason=reason[current['reason']] if holds else None,
+                  restrictions=holds,restrictionConfirmed=True,recovery='complete',
+                  unlockAt=current.get('ipUnlockAt') if 'ip_limit' in holds else None)
+    if account.get('quotaPeriodId'):
+        eid=request['entitlementId']
+        raw=(path.parent/('quota-'+eid+'.json')).read_bytes()
+        ledger=json.loads(raw)
+        validate_checkpoint(ledger,identity=checkpoint_identity(eid,account),period_id=account['quotaPeriodId'])
+        require(ledger['status']=='confirmed')
+        evidence.update(usedBytes=ledger['usedBytes'],quotaPeriodId=ledger['periodId'],quotaCheckpoint=ledger,
+                        quotaStateFingerprint=state_fingerprint(raw),quotaCheckpointStatus='confirmed')
+    return evidence
 
 
 def complete_activation(request, account_path, result):
@@ -893,7 +1027,7 @@ def execute_account(request, account_path, target_restriction=None):
             save(POLICY, policy)
         data = {'username': username, 'expired': expiry, 'ip_limit': str(ip), 'quota': str(quota) + ' GB'}
         return {'status': 'success', 'verified': True, 'providerExpiryDate': expiry,
-                'restrictions': sorted(active_reasons(target_restriction)),
+                'snapshot': account, 'restrictions': sorted(active_reasons(target_restriction)),
                 'quotaReset': bool(request.get('resetUsage')), 'quotaPeriodId': account.get('quotaPeriodId'),
                 'quotaProgressDays': account.get('quotaProgressDays'),
                 'response': {'status': 'success', 'data': data}}
@@ -918,8 +1052,19 @@ def execute_account(request, account_path, target_restriction=None):
                 else:
                     run(['usermod', '-L', username])
                 require(owned_lock(account))
-                killed = subprocess.run(['pkill', '-u', username], capture_output=True, timeout=10)
-                require(killed.returncode in (0, 1))  # 1: no sessions existed.
+                # Verified session teardown, never a blanket pkill. Attribution
+                # comes from the trusted session observer (ps/ss/auth-log/starttime,
+                # UID-independent) and each signal is pinned to its process via
+                # pidfd; any unverifiable state raises and the bridge reconciles
+                # instead of guessing. Zero sessions needs a clean report, not an
+                # empty UID scan.
+                teardown = getattr(ssh_sessions, 'terminate_ssh_sessions', None)
+                if not callable(teardown):
+                    # A node whose packaged ssh_sessions predates the verified
+                    # teardown cannot close sessions safely; reconcile rather
+                    # than skip or guess.
+                    raise ValueError('SSH_SESSION_TEARDOWN_UNSUPPORTED')
+                teardown(username, root=Path('/'))
         elif observed(protocol, username)['present']:
             account['blocks'] = account_blocks(protocol, username)
             save(account_path, account)
@@ -986,6 +1131,13 @@ def main():
             actions = [action for action in ('create', 'renew', 'repair', 'revoke', 'suspend', 'resume')
                        if action in policy.get('allowedActions', [])]
             extra = {}
+            if policy.get('panelRecoveryEnabled') and 'replacementSelection' not in policy:
+                from replacement_restore import panel_status
+                extra['panelRecovery'] = panel_status(sys.modules[__name__],policy)
+                extra['panelFenceEvidence'] = True
+                if 'panelSelectionHash' in policy:
+                    extra['replacementSelectionHash'] = policy['panelSelectionHash']
+                    actions.append('replacement-restore')
             if policy.get('replacementRestoreEnabled') is True and 'replacement-restore' in policy.get('allowedActions', []):
                 from replacement_batch import verified_selection
                 extra['replacementSelectionHash'] = verified_selection(policy, POLICY.parent, STATE)
@@ -1034,7 +1186,7 @@ def main():
                 result.update(access='needs_reconciliation', reason='RESTRICTION_UNCONFIRMED')
             elif restriction['status'] == 'locked' and result['access'] in ['normal', 'missing_remote', 'locked']:
                 revoked = terminal(restriction) or account.get('access') == 'revoke'
-                result.update(access='locked', reason='ENTITLEMENT_REVOKED' if revoked else {'admin': 'ADMIN_SUSPEND', 'expiry': 'ENTITLEMENT_EXPIRED', 'quota': 'QUOTA_EXHAUSTED', 'ip_limit': 'IP_LIMIT_EXCEEDED'}[restriction['reason']], unlockAt=None if revoked else restriction.get('unlockAt'))
+                result.update(access='locked', reason='ENTITLEMENT_REVOKED' if revoked else {'admin': 'ADMIN_SUSPEND', 'expiry': 'ENTITLEMENT_EXPIRED', 'quota': 'QUOTA_EXHAUSTED', 'ip_limit': 'IP_LIMIT_EXCEEDED'}[restriction['reason']], unlockAt=None if revoked else restriction.get('ipUnlockAt') or restriction.get('unlockAt'))
         if request['protocol'] != 'ssh' and result['access'] == 'normal':
             quota = Path('/etc') / request['protocol'] / request['username']
             usage = Path('/etc/limit') / request['protocol'] / request['username']
@@ -1090,7 +1242,7 @@ def main():
     from node_identity import validate
     validate(policy, Path('/etc/machine-id').read_text().strip())
     require(not policy.get('usernamePrefix') or request['username'].startswith(policy['usernamePrefix']))
-    require(request['action'] in policy.get('allowedActions', []))
+    require(request['action'] in policy.get('allowedActions', []) or (request['action']=='replacement-restore' and 'recovery' in request and policy.get('panelRecoveryEnabled') is True))
     if policy.get('vendorManifest'):
         verify_vendor_manifest(Path(policy['vendorManifest']))
     if request['action'] == 'replacement-restore':
@@ -1122,8 +1274,13 @@ def main():
             receipt = json.loads(receipt_path.read_text())
             require(receipt['hash'] == digest and receipt['status'] == 'succeeded')
             return receipt['result']
+        account_path = STATE / ('account-' + request['entitlementId'] + '.json')
+        # A deterministically rejected command must not leave a dispatching
+        # receipt behind: managed consumers treat every non-succeeded receipt as
+        # a node-wide fence. Preflight mirrors execute()'s pre-mutation checks.
+        preflight(request, account_path)
         save(receipt_path, {'hash': digest, 'status': 'dispatching'})
-        result = execute(request, STATE / ('account-' + request['entitlementId'] + '.json'))
+        result = execute(request, account_path)
         save(receipt_path, {'hash': digest, 'status': 'succeeded', 'result': result})
         return result
 

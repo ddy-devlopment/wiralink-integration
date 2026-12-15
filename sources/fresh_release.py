@@ -354,7 +354,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
             write(root / 'state' / maintenance.STATE, maintenance.initial_status())
             policy = {'host': host, 'machineId': read(at('/etc/machine-id')).decode().strip(),
                        'mutations': False, 'usernamePrefix': '' if fresh else 'nllab',
-                      'allowedActions': ['create', 'renew', 'suspend', 'resume', 'revoke'],
+                       'allowedActions': ['create', 'renew', 'suspend', 'resume', 'revoke'],
                       'managedExpiryEnabled': True, 'managedExpiryUnmanagedMode': 'retain',
                       'quotaCollectorExclusive': True,
                       'quotaEntitlements': {}, 'sshLimiterEntitlements': [],
@@ -363,7 +363,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
                        'vendorManifest': str(ROOT / 'vendor-manifest.json')}
             if fresh:
                 from node_identity import PROFILE, validate
-                policy.update(installationProfile=PROFILE, nodeId=installation['nodeId'],
+                policy.update(installationProfile=PROFILE, nodeId=installation['nodeId'],panelRecoveryEnabled=True,
                               installationId=str(uuid.uuid4()), xrayLimiterEntitlements=[],
                               xrayLimiterCoverage='accepted-source-window-v1',
                               xrayLimiterLogUtcOffsetMinutes=logger_offset)

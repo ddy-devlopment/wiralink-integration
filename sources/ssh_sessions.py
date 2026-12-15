@@ -5,12 +5,16 @@ authentication within the current PID lifetime. Bounded/rotated/missing logs can
 make coverage unconfirmed; they never turn an unknown connection into zero users.
 No WS, HAProxy or SlowDNS end-client attribution is claimed.
 """
+import ctypes
 import datetime as dt
 import ipaddress
 import os
 from pathlib import Path
+import platform
 import re
+import signal
 import subprocess
+import time
 
 
 def peer_ip(endpoint):
@@ -138,12 +142,16 @@ def auth_records(text, started, now):
     return records
 
 
-def parse_session_report(processes, sockets, listeners, auth_log, usernames, *, process_started, now):
+def parse_session_report(processes, sockets, listeners, auth_log, usernames, *, process_started, now, with_pids=False):
     """Pure evidence join. Unknown Dropbear owner fences all requested identities.
 
     OpenSSH titles identify the account but not successful authentication. Dropbear
     titles do not identify accounts at all; only a fresh native auth record does.
     A listener port alone never attributes an outgoing forwarding socket.
+
+    with_pids=True adds attributed pids as bare numbers; the observing wrapper
+    (_bind_sessions) is what attaches each pid's verified start ticks, because
+    a bare pid is not enough to detect reuse against a later /proc snapshot.
     """
     table = process_table(processes)
     auth = auth_records(auth_log, process_started, now)
@@ -172,6 +180,7 @@ def parse_session_report(processes, sockets, listeners, auth_log, usernames, *, 
             errors.add((target, reason))
 
     seen = set()
+    attributed = {}
     for line in sockets.splitlines():
         fields = line.split()
         if fields and fields[0].isdigit():
@@ -223,6 +232,7 @@ def parse_session_report(processes, sockets, listeners, auth_log, usernames, *, 
                 uncertain(name, 'SSH_AUTH_UNCONFIRMED')
                 continue
             seen.update(visited)
+            attributed.update({p: name for p in visited})
             endpoint = (peer_ip(fields[4]), int(fields[4].rsplit(':', 1)[1]))
             if endpoint != record[1]:
                 uncertain(name, 'SSH_CONNECTION_CHANGED')
@@ -238,9 +248,12 @@ def parse_session_report(processes, sockets, listeners, auth_log, usernames, *, 
             parent = table[pid][0]
             if parent not in seen or owners.get(parent) != name:
                 uncertain(name, 'SSH_CONNECTION_UNCONFIRMED')
-    return {'coverage': 'direct-ssh-v1', 'peers': {name: sorted(values) for name, values in peers.items()},
+    body = {'coverage': 'direct-ssh-v1', 'peers': {name: sorted(values) for name, values in peers.items()},
             'transports': {name: sorted(values) for name, values in transports.items()},
             'errors': [{'username': name, 'reason': reason} for name, reason in sorted(errors)]}
+    if with_pids:
+        body['sessions'] = {name: sorted(p for p, n in attributed.items() if n == name) for name in usernames}
+    return body
 
 
 def read_auth_log():
@@ -260,9 +273,30 @@ def process_birth(pid):
     return int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19])
 
 
-def observe_session_report(usernames):
+def _bind_sessions(report, births, usernames):
+    """Bind each attributed pid to the observer's verified start ticks.
+
+    A bare pid leaves a reuse window between the observer's evidence pass and
+    the teardown's own /proc snapshot: a process could exit and its pid be
+    handed to someone else, which the pidfd pin later cannot detect because it
+    only pins from the snapshot onward. The bound tick closes that window.
+    """
+    sessions = {}
+    for name in usernames:
+        bound = []
+        for pid in report.get('sessions', {}).get(name, ()):
+            if pid not in births:
+                raise ValueError('SSH_PROCESS_UNCONFIRMED')
+            bound.append([pid, births[pid]])
+        sessions[name] = bound
+    report['sessions'] = sessions
+    return report
+
+
+def observe_session_report(usernames, with_pids=False):
     if not usernames:
-        return {'coverage': 'direct-ssh-v1', 'peers': {}, 'transports': {}, 'errors': []}
+        return {'coverage': 'direct-ssh-v1', 'peers': {}, 'transports': {}, 'errors': [],
+                **({'sessions': {}} if with_pids else {})}
     def run(args):
         return subprocess.run(args, capture_output=True, text=True, timeout=10, check=True).stdout
     def relevant(table):
@@ -282,8 +316,246 @@ def observe_session_report(usernames):
         if (relevant(process_table(run(['ps', '-eo', 'pid=,ppid=,args=']))) != pids
                 or any(process_birth(pid) != birth for pid, birth in births.items())):
             raise ValueError('SSH_PROCESS_UNCONFIRMED')
-        return parse_session_report(processes, sockets, listeners, log, usernames,
-            process_started={pid: boot + birth / ticks for pid, birth in births.items()}, now=dt.datetime.now().astimezone())
+        report = parse_session_report(processes, sockets, listeners, log, usernames,
+            process_started={pid: boot + birth / ticks for pid, birth in births.items()}, now=dt.datetime.now().astimezone(),
+            with_pids=with_pids)
+        if with_pids:
+            report = _bind_sessions(report, births, usernames)
+        return report
     except (OSError, ValueError, StopIteration, subprocess.SubprocessError):
         return {'coverage': 'direct-ssh-v1', 'peers': {name: [] for name in usernames}, 'transports': {},
-                'errors': [{'username': name, 'reason': 'SSH_OBSERVATION_UNCONFIRMED'} for name in sorted(usernames)]}
+                'errors': [{'username': name, 'reason': 'SSH_OBSERVATION_UNCONFIRMED'} for name in sorted(usernames)],
+                **({'sessions': {name: [] for name in usernames}} if with_pids else {})}
+
+
+# ---------------------------------------------------------------------------
+# Verified session teardown (F-94526b4562): never a blanket process kill.
+#
+# Attribution comes exclusively from the trusted observer above, which joins
+# ps/ss/auth-log/starttime evidence independent of process UID, so a root-run
+# session process is either attributed to its account or its ambiguity fences
+# the teardown. The observer binds every attributed pid to its start ticks;
+# the teardown re-verifies those ticks against its own /proc snapshot before
+# anything is pinned, closing the observer-to-snapshot reuse window. /proc is
+# then only used to re-verify identity immediately before each signal and to
+# prove every target exited. Signals travel through pidfds so a reused PID can
+# never receive one. Anything unverifiable raises and the bridge reconciles
+# instead of guessing.
+# ---------------------------------------------------------------------------
+
+PIDFD_SEND_SIGNAL = {'x86_64': 424, 'amd64': 424, 'aarch64': 424, 'arm64': 424}
+MAX_ANCESTRY = 64
+
+
+def _parse_stat(text):
+    """(comm, state, ppid, starttime). Comm may contain spaces and parens."""
+    try:
+        comm = text[text.index('(') + 1:text.rindex(')')]
+        fields = text[text.rindex(')') + 1:].split()
+        return comm, fields[0], int(fields[1]), fields[19]
+    except (ValueError, IndexError):
+        raise ValueError('SSH_PROC_TABLE_UNCONFIRMED') from None
+
+
+def _parse_status_euid(text):
+    """Effective UID (/proc/<pid>/status Uid field 2); real UID is never read."""
+    for line in text.splitlines():
+        if line.startswith('Uid:'):
+            try:
+                return int(line.split()[2])
+            except (ValueError, IndexError):
+                raise ValueError('SSH_PROC_TABLE_UNCONFIRMED') from None
+    raise ValueError('SSH_PROC_TABLE_UNCONFIRMED')
+
+
+def _account_uid(username, root):
+    if not re.fullmatch(NAME, username):
+        raise ValueError('SSH_IDENTITY_UNCONFIRMED')
+    passwd = root / 'etc/passwd'
+    if not passwd.is_file():
+        raise ValueError('SSH_UID_UNCONFIRMED')
+    rows = [line for line in passwd.read_text().splitlines() if line.split(':')[0] == username]
+    if len(rows) != 1:
+        raise ValueError('SSH_UID_UNCONFIRMED')
+    try:
+        uid = int(rows[0].split(':')[2])
+    except (ValueError, IndexError):
+        raise ValueError('SSH_UID_UNCONFIRMED') from None
+    if uid <= 0:
+        # A root-owned account has no trustworthy session boundary here.
+        raise ValueError('SSH_UID_UNCONFIRMED')
+    return uid
+
+
+def _snapshot(root):
+    """One pass over /proc; a process that exits mid-scan is already gone."""
+    try:
+        names = os.listdir(root / 'proc')
+    except OSError:
+        raise ValueError('SSH_PROC_TABLE_UNCONFIRMED') from None
+    table = {}
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        directory = root / 'proc' / name
+        try:
+            comm, state, ppid, starttime = _parse_stat((directory / 'stat').read_text())
+            euid = _parse_status_euid((directory / 'status').read_text())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise ValueError('SSH_PROC_TABLE_UNCONFIRMED') from None
+        table[pid] = {'comm': comm, 'state': state, 'ppid': ppid, 'euid': euid, 'starttime': starttime}
+    return table
+
+
+def _descendants(leaders, table):
+    """Session-tree descendants of the attributed leaders; bounded.
+
+    A leader nested inside another leader's tree (OpenSSH attributes both the
+    privileged parent and its session child) is already attributed and skipped.
+    A duplicate reach or an over-deep tree is ambiguous and fences the
+    teardown rather than guessing which processes belong to the session.
+    """
+    children = {}
+    for pid, entry in table.items():
+        children.setdefault(entry['ppid'], []).append(pid)
+    discovered = {pid: 'leader' for pid in leaders}
+    stack = list(leaders)
+    while stack:
+        parent = stack.pop()
+        for child in children.get(parent, ()):
+            if child in discovered:
+                if discovered[child] == 'leader':
+                    continue
+                raise ValueError('SSH_SESSION_ATTRIBUTION_UNCONFIRMED')
+            discovered[child] = 'descendant'
+            if len(discovered) > MAX_ANCESTRY:
+                raise ValueError('SSH_SESSION_ATTRIBUTION_UNCONFIRMED')
+            stack.append(child)
+    return discovered
+
+
+def _pidfd_send_signal(fd, sig):
+    """Signal through the pinned pidfd; a reused PID can never receive it."""
+    number = PIDFD_SEND_SIGNAL.get(platform.machine())
+    if number is None:
+        raise ValueError('SSH_SESSION_SIGNAL_UNCONFIRMED')
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.syscall(number, ctypes.c_int(fd), ctypes.c_int(int(sig)), ctypes.c_void_p(), ctypes.c_int(0)) != 0:
+            if ctypes.get_errno() == 3:  # ESRCH: the target exited first
+                return False
+            raise OSError(ctypes.get_errno(), 'pidfd_send_signal')
+    except OSError:
+        raise ValueError('SSH_SESSION_SIGNAL_UNCONFIRMED') from None
+    return True
+
+
+def _signal_target(root, table, pid):
+    """Pin first, verify identity, then signal. Never kill by a bare PID."""
+    directory = root / 'proc' / str(pid)
+    previous = table[pid]
+    try:
+        fd = os.pidfd_open(pid)
+    except AttributeError:
+        # Without pidfd_open, a bare-PID kill races PID reuse; refuse it.
+        raise ValueError('SSH_SESSION_SIGNAL_UNCONFIRMED') from None
+    except ProcessLookupError:
+        return 'gone'
+    except OSError:
+        raise ValueError('SSH_SESSION_SIGNAL_UNCONFIRMED') from None
+    try:
+        # The pidfd pins whatever held this PID at open time. Re-reading /proc
+        # after the pin proves the pinned process is still the verified target;
+        # if the PID moved on, identity mismatches and nothing is signalled.
+        try:
+            comm, state, _, starttime = _parse_stat((directory / 'stat').read_text())
+            euid = _parse_status_euid((directory / 'status').read_text())
+        except FileNotFoundError:
+            return 'gone'
+        except OSError:
+            raise ValueError('SSH_SESSION_SIGNAL_UNCONFIRMED') from None
+        if (comm, euid, starttime) != (previous['comm'], previous['euid'], previous['starttime']):
+            raise ValueError('SSH_SESSION_SIGNAL_UNCONFIRMED')
+        if state == 'Z':
+            return 'zombie'
+        try:
+            if _pidfd_send_signal(fd, signal.SIGTERM):
+                return 'signaled'
+        except OSError:
+            raise ValueError('SSH_SESSION_SIGNAL_UNCONFIRMED') from None
+        return 'gone'
+    finally:
+        os.close(fd)
+
+
+def _target_closed(root, previous, pid):
+    try:
+        _, state, _, starttime = _parse_stat((root / 'proc' / str(pid) / 'stat').read_text())
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    # A reused PID with a different start time is a different process; the old
+    # target is gone. A zombie has already terminated.
+    return starttime != previous['starttime'] or state == 'Z'
+
+
+def terminate_ssh_sessions(username, root=Path('/'), grace=2.0):
+    """Close one account's live SSH sessions; verified attribution only.
+
+    The trusted observer attributes established sessions independent of process
+    UID, so root-run session processes are covered and, when they cannot be
+    attributed, the observer's errors fence the teardown instead of guessing.
+    A zero-session confirmation requires a clean report, never an empty UID
+    scan. The observer binds each attributed pid to its start ticks and the
+    teardown re-verifies those ticks against its own /proc snapshot, so a pid
+    reused between the observer and the snapshot fences the teardown before
+    anything is signalled. Every target is then pinned with a pidfd,
+    identity-checked and re-verified after the grace period, and the observer
+    is the post-condition: a session it still attributes survived and the
+    teardown fails closed.
+    """
+    _account_uid(username, root)
+    before = observe_session_report([username], with_pids=True)
+    errors = before.get('errors') or []
+    if errors:
+        raise ValueError(errors[0]['reason'])
+    leaders = {pid: ticks for pid, ticks in before['sessions'][username]}
+    if not leaders:
+        if before['peers'][username]:
+            # A clean report with peers but no attributed pids is a contract break.
+            raise ValueError('SSH_SESSION_ATTRIBUTION_UNCONFIRMED')
+        return {'status': 'confirmed', 'sessions': 0, 'signaled': 0}
+    table = _snapshot(root)
+    for pid, ticks in leaders.items():
+        # The observer bound each attributed pid to its verified start ticks.
+        # A missing pid, or different ticks, means the pid was reused (or the
+        # session vanished) between the observer's evidence pass and this
+        # snapshot; nothing may be signalled on an unverifiable target.
+        entry = table.get(pid)
+        if entry is None or entry['starttime'] != str(ticks):
+            raise ValueError('SSH_SESSION_ATTRIBUTION_UNCONFIRMED')
+    targets = _descendants(leaders, table)
+    # Descendants first so session leaders outlive their children while closing.
+    ordered = sorted(targets, key=lambda p: (targets[p] == 'leader', p))
+    signaled = 0
+    for pid in ordered:
+        if _signal_target(root, table, pid) == 'signaled':
+            signaled += 1
+    deadline = time.monotonic() + grace
+    while True:
+        alive = [pid for pid in ordered if not _target_closed(root, table[pid], pid)]
+        if not alive:
+            break
+        if time.monotonic() >= deadline:
+            raise ValueError('SSH_SESSION_TERMINATION_UNCONFIRMED')
+        time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+    after = observe_session_report([username], with_pids=True)
+    if after.get('errors'):
+        raise ValueError(after['errors'][0]['reason'])
+    if after['peers'][username]:
+        raise ValueError('SSH_SESSION_TERMINATION_UNCONFIRMED')
+    return {'status': 'confirmed', 'sessions': len(leaders), 'signaled': signaled}
