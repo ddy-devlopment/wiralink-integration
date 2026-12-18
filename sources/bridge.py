@@ -804,7 +804,7 @@ def execute_account(request, account_path, target_restriction=None):
         guard(account, CONFIG)
         expiry = cutoff(protocol, request['targetExpiresAt'])
         ip = request.get('ipLimit')
-        require(type(ip) is int and 1 <= ip <= 2147483647)
+        require(type(ip) is int and 0 <= ip <= 2147483647)
         # Restore does not silently recreate traffic accounting for limited Xray.
         require(protocol == 'ssh' or request.get('quotaGiB') == 0)
         if protocol != 'ssh':

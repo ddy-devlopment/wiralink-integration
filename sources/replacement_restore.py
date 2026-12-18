@@ -165,7 +165,7 @@ def _replacement_request(bridge, request, policy, scope):
     require(protocol == request['protocol'] and name == request['username'] and account.get('access') in ('active','resume')
             and account.get('expiry') == request['providerExpiryDate']
             and account.get('entitlementExpiresAt') == request['expiresAt']
-            and type(request['ipLimit']) is int and request['ipLimit'] > 0)
+            and type(request['ipLimit']) is int and 0 <= request['ipLimit'] <= 2147483647)
     if protocol == 'ssh':
         require(request['quotaBytes'] is None and material['quota'] is None)
     else:
@@ -465,7 +465,7 @@ def stage(state, policy_path, lock_fd, *, authority, command, entitlement, accou
             and protocol in ('vmess','ssh') and account.get('access') in ('active','resume')
             and account.get('entitlementExpiresAt') is not None
             and datetime.fromisoformat(account['entitlementExpiresAt'].replace('Z','+00:00')) == deadline
-            and type(ip_limit) is int and type(archived_ip_limit) is int and ip_limit == archived_ip_limit and ip_limit >= (0 if recovery else 1))
+            and type(ip_limit) is int and type(archived_ip_limit) is int and ip_limit == archived_ip_limit and 0 <= ip_limit <= 2147483647)
     before, current, accounts = enrollment.load(state)
     require(entitlement not in current['entries'] and all(entry['username'] != name for entry in current['entries'].values()))
     after = copy.deepcopy(current)

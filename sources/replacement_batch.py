@@ -102,7 +102,7 @@ def prepare(preview, ciphertext, private_key, *, sha256, source_installation):
             require(status['phase'] == 'confirmed' and status['status'] == 'unlocked' and not terminal(status)
                     and not status.get('reason') and not status.get('reasons'))
         ip = number('vendor/etc/kyt/limit/'+protocol+'/ip/'+name)
-        require(ip == row['ipLimit'] and ip > 0)
+        require(type(row['ipLimit']) is int and ip == row['ipLimit'] and 0 <= ip <= 2147483647)
         quota = None
         if protocol == 'vmess':
             raw = confirmed_bytes(read('integration/quota-'+eid+'.json'),row['quotaStateFingerprint'],
