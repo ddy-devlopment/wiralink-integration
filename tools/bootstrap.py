@@ -22,7 +22,7 @@ MAX_ARCHIVE = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 SETTINGS_PATH = Path('/root/integration-settings.json')
 STAGE_PATH = Path('/root/wiralink-integration-stage')
-LAB_ROOT_PATH = Path('/root/wiralink-lab')
+NODE_ROOT_PATH = Path('/root/wiralink-vpn')
 SSH_HOST_ED25519_PUB = Path('/etc/ssh/ssh_host_ed25519_key.pub')
 MACHINE_ID_PATH = Path('/etc/machine-id')
 INSTALL_UNIT = 'wiralink-integration-install'
@@ -74,9 +74,9 @@ def summary(payload):
     if status == 'activated':
         print('Akun dan koneksi VPN: tidak diuji oleh installer.')
     if payload.get('readyForSales') is False:
-        print('Penjualan: rilis ini khusus pengujian.')
+        print('Penjualan diatur terpisah di Admin Web.')
     if status == 'activated':
-        print('Berikutnya: cocokkan node di panel, buat akun uji, lalu coba sambungkan VPN.')
+        print('Berikutnya: cocokkan node di panel, buat akun sendiri, lalu coba sambungkan VPN.')
         print('Detail untuk panel: bash /root/wiralink-install.sh status --json')
     elif status not in ('configured', 'preflight-passed', 'not-started'):
         print(CHECK_STATUS)
@@ -172,9 +172,9 @@ def ssh_ed25519_fingerprint(pub_line):
     return 'SHA256:' + digest, parts[0] + ' ' + parts[1]
 
 
-def node_registration_info(*, settings_path=None, lab_root=None, machine_id_path=None, host_pub_path=None):
+def node_registration_info(*, settings_path=None, node_root=None, machine_id_path=None, host_pub_path=None):
     sp = Path(settings_path) if settings_path is not None else SETTINGS_PATH
-    lr = Path(lab_root) if lab_root is not None else LAB_ROOT_PATH
+    lr = Path(node_root) if node_root is not None else NODE_ROOT_PATH
     mp = Path(machine_id_path) if machine_id_path is not None else MACHINE_ID_PATH
     hp = Path(host_pub_path) if host_pub_path is not None else SSH_HOST_ED25519_PUB
     policy_path = lr / 'policy.json'
@@ -225,7 +225,7 @@ def archive_files(path, release):
     require('manifest.json' in files and sha(files['manifest.json']) == release['manifestSha256'], 'MANIFEST_HASH_MISMATCH')
     manifest = json.loads(files['manifest.json'])
     require(manifest.get('format') == 'wiralink-integration-release-v1'
-            and manifest.get('readyForSales') is False
+            and manifest.get('version') == release['tag'] and manifest.get('readyForSales') is False
             and set(files) == set(manifest['files']) | {'manifest.json'}, 'MANIFEST_INVALID')
     for name, row in manifest['files'].items():
         require(row == {'sha256': sha(files[name]), 'bytes': len(files[name])}, 'PAYLOAD_HASH_MISMATCH')
@@ -392,7 +392,7 @@ def _emit_result(result):
         sys.stderr.flush()
 
 
-def run_status(root, *, runner=None, settings_path=None, lab_root=None, machine_id_path=None, host_pub_path=None, human=False):
+def run_status(root, *, runner=None, settings_path=None, node_root=None, machine_id_path=None, host_pub_path=None, human=False):
     call = runner or _run_install_py
     result = call(root, ['status'])
     if not result.stdout.strip():
@@ -405,7 +405,7 @@ def run_status(root, *, runner=None, settings_path=None, lab_root=None, machine_
         return result.returncode
     registration = node_registration_info(
         settings_path=settings_path,
-        lab_root=lab_root,
+        node_root=node_root,
         machine_id_path=machine_id_path,
         host_pub_path=host_pub_path,
     )
@@ -415,11 +415,11 @@ def run_status(root, *, runner=None, settings_path=None, lab_root=None, machine_
     return result.returncode
 
 
-def quickstart(root, release, args=None, *, settings_path=None, stage_path=None, lab_root=None,
+def quickstart(root, release, args=None, *, settings_path=None, stage_path=None, node_root=None,
                machine_id_path=None, host_pub_path=None, runner=None, unit_state_fn=None, detector=None, human=False):
     sp = Path(settings_path) if settings_path is not None else SETTINGS_PATH
     st = Path(stage_path) if stage_path is not None else STAGE_PATH
-    lr = Path(lab_root) if lab_root is not None else LAB_ROOT_PATH
+    lr = Path(node_root) if node_root is not None else NODE_ROOT_PATH
     require(not any(os.path.lexists(p) for p in (sp, st, lr)), 'EXISTING_STATE_INSPECT_STATUS')
     def progress(line):
         if human:
@@ -455,7 +455,7 @@ def quickstart(root, release, args=None, *, settings_path=None, stage_path=None,
         return 1
     registration = node_registration_info(
         settings_path=sp,
-        lab_root=lr,
+        node_root=lr,
         machine_id_path=machine_id_path,
         host_pub_path=host_pub_path,
     )
@@ -506,16 +506,15 @@ def main():
     require(sys.platform == 'linux' and os.geteuid() == 0, 'LINUX_ROOT_REQUIRED')
     require((3, 10) <= sys.version_info[:2] < (3, 13), 'PYTHON_310_TO_312_REQUIRED')
     require(isinstance(RELEASE, dict), 'USE_GENERATED_INSTALL_SH')
-    legacy = any(os.path.lexists(p) for p in (LEGACY_STAGE, LEGACY_ROOT))
-    current = any(os.path.lexists(p) for p in (STAGE_PATH, LAB_ROOT_PATH))
-    if args.action == 'quickstart' and (legacy or current or os.path.lexists(SETTINGS_PATH)):
+    legacy = any(os.path.lexists(p) for p in (LEGACY_STAGE, LEGACY_ROOT, Path('/root/wiralink-lab')))
+    current = any(os.path.lexists(p) for p in (STAGE_PATH, NODE_ROOT_PATH))
+    require(not legacy, 'EXISTING_STATE_INSPECT_STATUS')
+    if args.action == 'quickstart' and (current or os.path.lexists(SETTINGS_PATH)):
         if args.json:
             raise ValueError('EXISTING_STATE_INSPECT_STATUS')
-        stage = LEGACY_STAGE if legacy and not current else STAGE_PATH if current and not legacy else None
+        stage = STAGE_PATH if current else None
         print(repeat_result(stage))
         return 1
-    require(not legacy or args.action == 'status', 'EXISTING_STATE_INSPECT_STATUS')
-    require(not (legacy and current), 'MULTIPLE_INSTALLATIONS_INSPECT')
     os.umask(0o077)
     if human:
         print('WiraLink | Memeriksa paket installer...', flush=True)
@@ -527,7 +526,7 @@ def main():
     if args.action == 'quickstart':
         return quickstart(root, RELEASE, args, human=human)
     if args.action == 'status':
-        return run_status(root, human=human, lab_root=LEGACY_ROOT if legacy else LAB_ROOT_PATH)
+        return run_status(root, human=human, node_root=NODE_ROOT_PATH)
     res = _run_install_py(root, [args.action, '--sha256', RELEASE['manifestSha256'], '--settings', str(SETTINGS_PATH)])
     render_result(res, human)
     return res.returncode

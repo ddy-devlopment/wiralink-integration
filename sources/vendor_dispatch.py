@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-ROOT = Path('/root/wiralink-lab')
+ROOT = Path('/root/wiralink-vpn')
 LOCK = '/run/lock/wiralink-vpn.lock'
 
 
@@ -40,7 +40,7 @@ def main():
     if requested not in manifest['writers']:
         raise ValueError('WRITER_NOT_ENROLLED')
     # Read policy/fences only after taking the same lock as bridge/coordinator.
-    # The lab dispatcher has a fixed state root; request/environment cannot pick it.
+    # The dispatcher has a fixed state root; request/environment cannot pick it.
     from xray_loaded_config import legacy_writer_guard
     legacy_writer_guard(ROOT / 'state')
     row = manifest['writers'][requested]

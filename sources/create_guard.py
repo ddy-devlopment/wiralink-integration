@@ -12,7 +12,7 @@ def vacant_namespace(protocol, username, root=Path('/')):
     sources = [root / 'etc/passwd', root / 'etc/shadow', root / 'etc/group', root / 'etc/xray/config.json', root / 'etc/xray/.lock.db', root / 'etc/xray/.userall.db']
     # Retired snapshots/checkpoints/history also reserve a previously used name.
     # A missing active account is never proof that its identity is brand new.
-    state = root / 'root/wiralink-lab/state'
+    state = root / 'root/wiralink-vpn/state'
     if state.is_dir():
         sources += list(state.rglob('*.json'))
     for proto in ['ssh', 'vmess', 'vless', 'trojan']:

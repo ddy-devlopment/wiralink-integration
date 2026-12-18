@@ -193,4 +193,4 @@ def restore(payload, destination, machine_id):
         for fd in fds.values():
             os.close(fd)
         os.close(parent_fd)
-    return {'status': 'restored', 'records': len(files), 'scope': 'lab_bridge_state', 'version': payload['version'], 'containsCustomerSecrets': True, 'fullVpsBackup': False}
+    return {'status': 'restored', 'records': len(files), 'scope': 'wiralink_bridge_state', 'version': payload['version'], 'containsCustomerSecrets': True, 'fullVpsBackup': False}

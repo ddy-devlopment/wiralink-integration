@@ -58,9 +58,14 @@ class DistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             built = integration_release.build(ROOT / 'vendor-engine', temp)
             archive = Path(built['path'])
-            descriptor = dict(archiveSha256=built['sha256'], manifestSha256=built['manifestSha256'])
+            descriptor = dict(tag=built['version'], archiveSha256=built['sha256'], manifestSha256=built['manifestSha256'])
             files = bootstrap.archive_files(archive, descriptor)
             self.assertIn('install.py', files)
+            self.assertIn('sources/panel-entry.py', files)
+            for name in ('replacement_restore', 'replacement_batch', 'replacement_quota', 'replacement_vmess_candidate'):
+                self.assertIn('sources/' + name + '.py', files)
+            with self.assertRaisesRegex(ValueError, 'MANIFEST_INVALID'):
+                bootstrap.archive_files(archive, dict(descriptor, tag='v0.0.0-rc'))
             self.assertNotIn('sources/verify_historical_fixture_closeout.py', files)
             original = archive.read_bytes()
             archive.write_bytes(original + b'changed')
@@ -84,7 +89,7 @@ class DistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             built = integration_release.build(ROOT / 'vendor-engine', temp)
             archive = Path(built['path'])
-            descriptor = dict(archiveSha256=built['sha256'], manifestSha256=built['manifestSha256'])
+            descriptor = dict(tag=built['version'], archiveSha256=built['sha256'], manifestSha256=built['manifestSha256'])
             files = bootstrap.archive_files(archive, descriptor)
             files['install.py'] += b'\n# changed\n'
             with tarfile.open(archive, 'w:gz') as tar:
@@ -163,7 +168,7 @@ class DistributionTests(unittest.TestCase):
                     args,
                     settings_path=sp,
                     stage_path=st,
-                    lab_root=lr,
+                    node_root=lr,
                 )
 
     def test_ssh_host_fingerprint_and_quickstart_happy_path(self):
@@ -215,7 +220,7 @@ class DistributionTests(unittest.TestCase):
                     args,
                     settings_path=sp,
                     stage_path=st,
-                    lab_root=lr,
+                    node_root=lr,
                     machine_id_path=mp,
                     host_pub_path=hp,
                     runner=fake_runner,
@@ -287,7 +292,8 @@ class DistributionTests(unittest.TestCase):
                 journal = {}
                 tf.apply(backup, journal, lambda: None)
                 self.assertEqual(active_flags[str(ak)], {'i', 'a'})
-                self.assertIn(panel_pub, ak.read_text(encoding='utf-8'))
+                self.assertEqual(ak.read_text(encoding='utf-8'), admin_pub + ' admin\n' +
+                    'restrict,command="/usr/bin/python3 -B /root/wiralink-vpn/panel-entry.py" ' + panel_pub + '\n')
                 tf.rollback()
                 self.assertEqual(active_flags[str(ak)], {'i', 'a'})
                 self.assertEqual(ak.read_text(encoding='utf-8'), admin_pub + ' admin\n')

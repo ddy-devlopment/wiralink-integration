@@ -44,4 +44,4 @@ class OperatorSummaryTests(unittest.TestCase):
         self.assertIn('Instalasi VPS: BERHASIL', text)
         self.assertNotIn('[ERROR]', text)
         self.assertIn('tidak diuji oleh installer', text)
-        self.assertIn('khusus pengujian', text)
+        self.assertIn('Penjualan diatur terpisah', text)

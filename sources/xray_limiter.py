@@ -188,8 +188,8 @@ def scan(now=None):
 
 
 def main():
-    bridge.STATE = Path('/root/wiralink-lab/state')
-    bridge.POLICY = Path('/root/wiralink-lab/policy.json')
+    bridge.STATE = Path('/root/wiralink-vpn/state')
+    bridge.POLICY = Path('/root/wiralink-vpn/policy.json')
     try:
         result = scan()
         with bridge.mutation_lock():

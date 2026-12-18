@@ -1,4 +1,4 @@
-"""Exclusive opt-in quota accounting for explicitly enrolled lab identities.
+"""Exclusive opt-in quota accounting for explicitly enrolled identities.
 
 Enrollment must freeze a confirmed initial ledger. This collector never invents
 zero usage after a restart and never clears usage on exhaustion.
@@ -292,8 +292,8 @@ def scan():
 
 
 def main():
-    bridge.STATE = Path('/root/wiralink-lab/state')
-    bridge.POLICY = Path('/root/wiralink-lab/policy.json')
+    bridge.STATE = Path('/root/wiralink-vpn/state')
+    bridge.POLICY = Path('/root/wiralink-vpn/policy.json')
     try:
         result = scan()
         with bridge.mutation_lock():

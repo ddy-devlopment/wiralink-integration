@@ -157,11 +157,11 @@ class TargetFiles:
         auth = self.before[self.paths[0]]
         token = self.public.split()[1].encode()
         release.require(not any(token in line.split() for line in auth.splitlines()), 'PANEL_KEY_ALREADY_PRESENT')
-        forced = b'restrict,command="/usr/bin/python3 -B /root/wiralink-lab/lab-entry.py" '
+        forced = b'restrict,command="/usr/bin/python3 -B /root/wiralink-vpn/panel-entry.py" '
         self.after[self.paths[0]] = auth + (b'\n' if auth and not auth.endswith(b'\n') else b'') + forced + self.public.encode() + b'\n'
         if len(self.paths) == 1:
             return
-        disabled = b'# Disabled by operator: hourly lab reboot.\n'
+        disabled = b'# Disabled by operator: hourly reboot.\n'
         release.require(profile.sha(self.before[self.paths[1]]) in (
             'dca13002565e734ea60f1b98314998b1d445b4ab643784781020882f2fc221c5',
             '1fd4c5091433d78bfe98df6b59e1c9299486d146f5169c5ea820a182849e7e0a'), 'REBOOT_SCHEDULE_CHANGED')

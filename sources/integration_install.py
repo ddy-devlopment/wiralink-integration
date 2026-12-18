@@ -28,7 +28,8 @@ def preflight(bundle, digest, settings):
     release.require(sys.platform == 'linux' and os.geteuid() == 0, 'LINUX_ROOT_REQUIRED')
     release.require((3, 10) <= sys.version_info[:2] < (3, 13), 'PYTHON_UNSUPPORTED')
     manifest = package.verify(bundle, digest)
-    release.require(not os.path.lexists(release.ROOT), 'REQUIRES_EMPTY_ROOT')
+    release.require(not any(os.path.lexists(p) for p in (release.ROOT, '/root/wiralink-lab',
+        '/root/nusalink-lab', '/root/nusalink-integration-stage')), 'REQUIRES_EMPTY_ROOT')
     addresses = json.loads(subprocess.check_output(['ip', '-j', 'address', 'show'], timeout=15))
     release.require(settings['host'] in {a['local'] for i in addresses for a in i.get('addr_info', [])}, 'WRONG_HOST')
     machine = release.read(Path('/etc/machine-id')).decode().strip()
@@ -103,9 +104,7 @@ def run_staged():
 
 
 def status():
-    legacy = Path('/root/nusalink-integration-stage')
-    stage = legacy if os.path.lexists(legacy) else STAGE
-    release.require(not (stage == legacy and os.path.lexists(STAGE)), 'MULTIPLE_INSTALLATIONS_INSPECT')
+    stage = STAGE
     if os.path.lexists(stage):
         release.protected(stage, directory=True)
     result = activation.status(stage_path=stage)

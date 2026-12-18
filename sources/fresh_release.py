@@ -1,4 +1,4 @@
-"""Fresh lab activation from a private, fully pinned stage (never OS installation).
+"""Fresh node activation from a private, fully pinned stage (never OS installation).
 
 No account creation, vendor installer, API listener or old account restoration.
 This one-time release refuses an existing integration root. Later upgrades use
@@ -20,7 +20,7 @@ import uuid
 import vendor_maintenance_scheduler as maintenance
 
 HOST = None  # Installation settings must supply a validated fresh target.
-ROOT = Path('/root/wiralink-lab')
+ROOT = Path('/root/wiralink-vpn')
 STAGE = Path('/root/wiralink-integration-stage')
 CONFIG_SHA256 = None
 WRITERS = {
@@ -118,7 +118,7 @@ def locked(path):
 
 def dependencies(sources):
     require(all(name + '.py' in sources for name in ENTRYPOINTS) and
-            'lab-entry.py' in sources, 'SOURCE_INCOMPLETE')
+            'panel-entry.py' in sources, 'SOURCE_INCOMPLETE')
     for name, raw in sources.items():
         for node in ast.walk(ast.parse(raw, filename=name)):
             imports = ([a.name for a in node.names] if isinstance(node, ast.Import) else
@@ -353,7 +353,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
             write(root / 'state/managed-expiry-inventory.json', {'version': 1, 'generation': 0, 'entries': {}})
             write(root / 'state' / maintenance.STATE, maintenance.initial_status())
             policy = {'host': host, 'machineId': read(at('/etc/machine-id')).decode().strip(),
-                       'mutations': False, 'usernamePrefix': '' if fresh else 'nllab',
+                       'mutations': False, 'usernamePrefix': '',
                        'allowedActions': ['create', 'renew', 'suspend', 'resume', 'revoke'],
                       'managedExpiryEnabled': True, 'managedExpiryUnmanagedMode': 'retain',
                       'quotaCollectorExclusive': True,
@@ -419,13 +419,13 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
             policy['mutations'] = True
             write(root / 'policy.json', policy)
             schedule = ('SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
-                        '* * * * * root /usr/bin/python3 /root/wiralink-lab/quota_writer.py >/dev/null 2>&1\n'
-                        '* * * * * root /usr/bin/python3 /root/wiralink-lab/ssh_limiter.py >/dev/null 2>&1\n'
+                        '* * * * * root /usr/bin/python3 /root/wiralink-vpn/quota_writer.py >/dev/null 2>&1\n'
+                        '* * * * * root /usr/bin/python3 /root/wiralink-vpn/ssh_limiter.py >/dev/null 2>&1\n'
                         '* * * * * root /usr/bin/xp >/dev/null 2>&1\n'
-                        '17 * * * * root /usr/bin/python3 /root/wiralink-lab/backup_export.py --format-version 3 >/dev/null 2>&1\n')
+                        '17 * * * * root /usr/bin/python3 /root/wiralink-vpn/backup_export.py --format-version 3 >/dev/null 2>&1\n')
             if fresh:
                 schedule = schedule.replace('--format-version 3', '--format-version 4')
-                schedule += '* * * * * root /usr/bin/python3 /root/wiralink-lab/xray_limiter.py >/dev/null 2>&1\n'
+                schedule += '* * * * * root /usr/bin/python3 /root/wiralink-vpn/xray_limiter.py >/dev/null 2>&1\n'
             write(cron, schedule, 0o644)
             journal.update(status='activated', configSha256=config_sha,
                            sources=manifest, vendor=vendor_manifest)

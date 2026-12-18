@@ -11,10 +11,11 @@ import stat
 import sys
 import tarfile
 
+VERSION = 'v1.0.0'
 HERE = Path(__file__).resolve().parent
 ROOTS = ('integration_install.py', 'integration_release.py', 'fresh_release.py',
          'fresh_activation.py', 'fresh_vendor_profile.py', 'fresh_install_support.py',
-         'bridge.py', 'lab-entry.py', 'vendor_dispatch.py', 'quota_writer.py',
+         'bridge.py', 'panel-entry.py', 'vendor_dispatch.py', 'quota_writer.py',
          'ssh_limiter.py', 'xray_limiter.py', 'backup_export.py')
 MAX_BYTES = 8 * 1024 * 1024
 
@@ -85,7 +86,7 @@ def engine_pins():
 
 def manifest_for(payload):
     return {'format': 'wiralink-integration-release-v1', 'installationProfile': 'fresh-vendor-v1',
-            'installerImplemented': True, 'freshNodeAcceptance': 'pending', 'readyForSales': False,
+            'installerImplemented': True, 'version': VERSION, 'readyForSales': False,
             'requirements': {'python': '>=3.10,<3.13', 'platform': 'Linux/systemd/root', 'cryptography': '>=3.4'},
             'files': {n: {'sha256': sha(raw), 'bytes': len(raw)} for n, raw in sorted(payload.items())}}
 
@@ -125,12 +126,12 @@ raise SystemExit(main())
         out.write(raw)
         out.flush()
         os.fsync(out.fileno())
-    with path.with_suffix('.gz.sha256').open('x', encoding='utf-8') as out:
+    with path.with_suffix('.gz.sha256').open('x', encoding='utf-8', newline='\n') as out:
         out.write(sha(raw) + '  ' + path.name + '\n')
-    with path.with_suffix('.manifest-sha256.txt').open('x', encoding='utf-8') as out:
+    with path.with_suffix('.manifest-sha256.txt').open('x', encoding='utf-8', newline='\n') as out:
         out.write(digest + '\n')
     return {'path': str(path), 'sha256': sha(raw), 'manifestSha256': digest, 'bytes': len(raw),
-            'files': len(payload), 'freshNodeAcceptance': 'pending', 'readyForSales': False}
+            'files': len(payload), 'version': VERSION, 'readyForSales': False}
 
 
 def verify(directory, digest):

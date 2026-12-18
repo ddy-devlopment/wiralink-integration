@@ -68,7 +68,7 @@ def prepare(preview, ciphertext, private_key, *, sha256, source_installation):
     scope, rows = preview['authority'], preview['accounts']
     require(selection_hash(rows) == preview['selectionHash'])
     identity = payload['identity']
-    require(identity['purpose'] in ('lab-account-integration-pair-v1', 'wiralink-account-pair-v1')
+    require(identity['purpose'] == 'wiralink-account-pair-v1'
             and identity['nodeId'] == scope['sourceId'] and identity['installationId'] == source_installation
             and identity['backupSetId'] == scope['backupSetId'] and identity['installationId'] != scope['installationId'])
     files = payload['files']
@@ -214,7 +214,7 @@ if __name__ == '__main__':
     try:
         os.umask(0o077)
         root = Path(__file__).absolute().parent
-        require(root in (Path('/root/wiralink-lab'), Path('/root/nusalink-lab')) and root.resolve() == root)
+        require(root == Path('/root/wiralink-vpn') and root.resolve() == root)
         bridge.STATE, bridge.POLICY = root/'state', root/'policy.json'
         raw = sys.stdin.buffer.read(MAX_TOTAL_BYTES+1)
         require(os.geteuid() == 0 and len(raw) <= MAX_TOTAL_BYTES)

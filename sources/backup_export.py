@@ -1,4 +1,4 @@
-"""Fixed-lab encrypted state export. V3 raw nested coverage is explicitly opt-in."""
+"""Node encrypted state export. V3 raw nested coverage is explicitly opt-in."""
 import argparse
 import base64
 import datetime as dt
@@ -17,7 +17,7 @@ from backup_restore import (CONTEXT, HOST, MAX_ENTRIES, MAX_FILE_BYTES, MAX_TOTA
                             MAX_PAYLOAD_BYTES, allowed_path, context, load_json,
                             manifest_hash, open_directory, validate_payload)
 
-ROOT = Path('/root/wiralink-lab')
+ROOT = Path('/root/wiralink-vpn')
 LOCK = Path('/run/lock/wiralink-vpn.lock')
 MACHINE_ID = Path('/etc/machine-id')
 
@@ -239,7 +239,7 @@ def main(argv=None):
         if folder_fd is not None:
             os.close(folder_fd)
         os.close(root_fd)
-    print(json.dumps({'status': 'encrypted', 'file': name, 'records': len(payload['records']) if args.format_version == 2 else payload['fileCount'], 'sha256': hashlib.sha256(raw).hexdigest(), 'version': args.format_version, 'directory': folder, 'containsCustomerSecrets': True, 'plaintextFilesWritten': False, 'scope': 'lab_bridge_state', 'fullVpsBackup': False}))
+    print(json.dumps({'status': 'encrypted', 'file': name, 'records': len(payload['records']) if args.format_version == 2 else payload['fileCount'], 'sha256': hashlib.sha256(raw).hexdigest(), 'version': args.format_version, 'directory': folder, 'containsCustomerSecrets': True, 'plaintextFilesWritten': False, 'scope': 'wiralink_bridge_state', 'fullVpsBackup': False}))
 
 
 if __name__ == '__main__':

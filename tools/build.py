@@ -22,12 +22,10 @@ def main():
         parser.error('repository must be OWNER/wiralink-integration')
     audit.scan()
     result = integration_release.build(ROOT / 'vendor-engine', args.output)
-    descriptor = {'repository': args.repository, 'tag': 'rc-' + result['manifestSha256'][:16],
+    descriptor = {'repository': args.repository, 'tag': result['version'],
                   'archive': Path(result['path']).name, 'archiveSha256': result['sha256'],
                   'manifestSha256': result['manifestSha256'], 'readyForSales': False}
     template = (ROOT / 'tools/bootstrap.py').read_text(encoding='utf-8')
-    # A wrapper-only change must not reuse a published asset URL/checksum.
-    descriptor['tag'] += '-' + hashlib.sha256(template.encode()).hexdigest()[:12]
     marker = 'RELEASE = None  # Replaced with the pinned release descriptor at build time.'
     assert template.count(marker) == 1
     program = template.replace(marker, 'RELEASE = ' + repr(descriptor))

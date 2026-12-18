@@ -4,46 +4,27 @@ Installer integrasi panel untuk **VPS fresh yang sudah terpasang vendor VPN**.
 Repo ini terpisah dari aplikasi panel/PPOB. Paket hanya berisi source integrasi,
 enam engine vendor yang dipin hash, dan template pengaturan.
 
-**Status: release candidate. Fresh-node live acceptance belum selesai dan sales
-tetap disabled.** Distribusi via GitHub tidak mengubah status acceptance.
+**v1.0.0** · Installer untuk node baru. Penjualan diaktifkan terpisah di Admin Web.
 
-## Instalasi 1x Command (Quickstart)
+## Instalasi
 
-Gunakan URL dan checksum yang sama untuk dua kondisi berikut. Jalankan sebagai `root`.
-Public key **hanya diperlukan saat pemasangan pertama di VPS baru**.
+Jalankan sebagai `root` di VPS VPN dengan vendor kompatibel. Ganti dua isian **kunci publik**. Cocokkan SHA-256 installer dengan catatan rilis.
 
-### VPS baru — pasang integrasi
-
-Setelah OS dan skrip vendor selesai dipasang, ganti kedua placeholder dengan
-**public key** backup dan panel milikmu, lalu salin seluruh blok:
-
-```sh
-curl --fail --location --proto '=https' --tlsv1.2 \
-  https://github.com/ddy-devlopment/wiralink-integration/releases/download/rc-a917b701ba0523c6-640e8ecfd390/install.sh \
-  -o /root/wiralink-install.sh && \
-printf '%s  %s\n' f49c2235b0fedbcef7acfb88b6180c65f069de03dd7e12a575b4cd92324266e6 /root/wiralink-install.sh | sha256sum --check --quiet - && \
-bash /root/wiralink-install.sh quickstart \
-  --ensure-deps \
-  --backup-recipient 'BASE64_X25519_PUBLIC_KEY' \
-  --panel-ssh-key 'ssh-ed25519 PANEL_PUBLIC_KEY'
+```bash
+(
+  set -eu
+  cd /root
+  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.0.0
+  curl -fsSL --proto '=https' "$url/install.sh" -o wiralink-install.sh
+  curl -fsSL --proto '=https' "$url/SHA256SUMS" | awk '$2=="install.sh" {print $1 "  wiralink-install.sh"}' | sha256sum --check -
+  bash /root/wiralink-install.sh quickstart --ensure-deps \
+    --backup-recipient 'BASE64_X25519_PUBLIC_KEY' \
+    --panel-ssh-key 'ssh-ed25519 PANEL_PUBLIC_KEY'
+)
 ```
 
-### VPS yang sudah terpasang — cek tanpa public key
-
-Salin blok di bawah apa adanya; tidak ada placeholder yang perlu diganti.
-Saat menemukan instalasi sebelumnya, `quickstart` membaca hasilnya sebelum
-memproses opsi public key. Jika kedua opsi tadi ikut tersalin, keduanya diabaikan.
-
-```sh
-curl --fail --location --proto '=https' --tlsv1.2 \
-  https://github.com/ddy-devlopment/wiralink-integration/releases/download/rc-a917b701ba0523c6-640e8ecfd390/install.sh \
-  -o /root/wiralink-install.sh && \
-printf '%s  %s\n' f49c2235b0fedbcef7acfb88b6180c65f069de03dd7e12a575b4cd92324266e6 /root/wiralink-install.sh | sha256sum --check --quiet - && \
-bash /root/wiralink-install.sh quickstart
-```
-
-Pada kondisi ini installer hanya membaca receipt lokal dan tidak melakukan
-pemasangan ulang, tidak mengubah public key, serta tidak meminta public key.
+Untuk memeriksa pemasangan, jalankan `bash /root/wiralink-install.sh status --json`.
+`quickstart` tidak memasang ulang node yang sudah terdaftar.
 
 | Kondisi VPS | Hasil `quickstart` |
 |---|---|
@@ -82,7 +63,7 @@ Pada pemasangan baru, `quickstart` menampilkan progres empat tahap
 dan `status` memberikan ringkasan berbahasa Indonesia jika dijalankan di terminal.
 `[TUNGGU]` berarti hasil aktivasi belum tersedia; `[PERIKSA]` bukan izin mengulang
 instalasi. `activated` berarti instalasi berhasil; `readyForSales: false` adalah
-penanda rilis uji, bukan kesalahan instalasi. Untuk registrasi node atau otomasi,
+status awal sebelum pemeriksaan dan aktivasi penjualan oleh pemilik. Untuk registrasi node atau otomasi,
 gunakan `status --json`. Jika `quickstart` menemukan instalasi sebelumnya, ia langsung
 membaca hasil aktivasi lokal dan mencetak satu kalimat, termasuk lewat SSH tanpa TTY.
 Tidak ada pemasangan ulang. Gunakan `quickstart --json` untuk format mesin.
@@ -98,7 +79,7 @@ Tidak ada pemasangan ulang. Gunakan `quickstart --json` untuk format mesin.
 
 Integrasi memasang SSH forced-command bridge, quota/expiry/IP limiter, penyesuaian
 proxy source, dan backup state v4 terenkripsi. Direktori runtime adalah
-`/root/wiralink-lab`; itu nama path, bukan identitas atau data lab.
+`/root/wiralink-vpn`.
 Original vendor dan journal disimpan untuk recovery. Menu vendor dipertahankan,
 hourly reboot yang dikenali dinonaktifkan, dan tidak ada reboot otomatis installer.
 
@@ -112,7 +93,7 @@ Backup v4 mencakup state integrasi, bukan OS atau database/key panel.
 Repo/release tidak membawa database panel, akun/credential pelanggan, secrets,
 private keys, backup, receipt operasi, atau fixture historis. Pengaturan target
 dibuat pada VPS tujuan. **Data runtime setelah instalasi dapat mengandung secrets**
-dan harus tetap privat; jangan mengunggah `/root/wiralink-lab` atau stage ke repo.
+dan harus tetap privat; jangan mengunggah `/root/wiralink-vpn` atau stage ke repo.
 
 Engine vendor disimpan byte-identical agar pin dan transform yang ditinjau tetap
 valid. Adapter meniadakan pengiriman notifikasi credential pada jalur managed;
@@ -129,7 +110,7 @@ Hasil di `dist/`: archive content-addressed, checksum archive/manifest,
 `install.sh`, `release.json`, dan daftar SHA256. Semua aset tersebut diunggah ke
 tag release yang dicetak build. Build tidak mengunggah, menginstal atau menyentuh VPS.
 Repo menggunakan LF untuk menjaga hash lintas Windows/Linux. Build menolak
-aset existing; simpan setiap candidate di direktori output baru bila perlu.
+aset existing; simpan setiap versi di direktori output baru bila perlu.
 
 ## Verifikasi lokal
 

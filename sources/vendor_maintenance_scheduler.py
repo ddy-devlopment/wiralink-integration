@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-ROOT = Path('/root/wiralink-lab')
+ROOT = Path('/root/wiralink-vpn')
 AUTOCPU = '/usr/bin/autocpu'
 AUTOCPU_SHA256 = 'f046d7609b8f2367e055583b68c9884418364659b23a713d8446e9a3160949b5'
 CPU_CRON = '/etc/cron.d/cpu_otm'
@@ -72,7 +72,7 @@ def filtered_source(source):
     local new="$2"
     log "Status: $old -> $new"
     if [[ "$old" == "expired" && "$new" == "active" ]]; then
-        /usr/bin/python3 /root/wiralink-lab/vendor_maintenance_scheduler.py defer-fixhap || return 1
+        /usr/bin/python3 /root/wiralink-vpn/vendor_maintenance_scheduler.py defer-fixhap || return 1
         warn "fixhap deferred: durable pending task requires explicit manual maintenance"
     fi''')
     for name, task in [('update_script', 'vendor-update'), ('install_ssh_key', 'ssh-key-install'),
