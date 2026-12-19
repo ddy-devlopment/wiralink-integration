@@ -503,6 +503,73 @@ def writer_guard():
         legacy_writer_guard(STATE)
 
 
+def ip_unlock_plan(request, account_path):
+    """Read-only preflight inside the same mutation lock as the vendor call."""
+    writer_guard()
+    engine, policy = vendor_engine()
+    require(engine and policy.get('nodeId') == request['nodeId'] and 'unlock_ip' in policy['allowedActions'])
+    require(set(request) == {'version', 'action', 'nodeId', 'commandId', 'entitlementId', 'protocol',
+                             'username', 'restrictionGeneration', 'quotaBytes'})
+    account = json.loads(account_path.read_text())
+    path = account_path.with_name('restriction-' + account_path.name)
+    current = json.loads(path.read_text())
+    now = dt.datetime.now(dt.timezone.utc)
+    protocol, username = request['protocol'], request['username']
+    require(account['protocol'] == protocol and account['username'] == username and account['access'] == 'suspend')
+    require(not terminal(current) and current['phase'] == 'confirmed' and current['reason'] == 'ip_limit'
+            and active_reasons(current) == {'ip_limit'} and isinstance(request['restrictionGeneration'], str)
+            and request['restrictionGeneration'] and current['generation'] == request['restrictionGeneration'])
+    require(now < activation_validity.instant(account['entitlementExpiresAt']) and
+            now < activation_validity.instant(current['expiresAt']) and
+            now < activation_validity.instant(current.get('ipUnlockAt') or current['unlockAt']))
+    guard(account, CONFIG, allow_locked=True)
+    require(service_ok() and type(request['quotaBytes']) is int and request['quotaBytes'] >= 0)
+    if protocol == 'ssh':
+        require(owned_lock(account) and observed(protocol, username) == {'present': True, 'expiry': account['expiry']})
+    else:
+        from quota_writer import read_limit
+        require(account.get('vendorLockOwned') is True and not observed(protocol, username)['present'])
+        require(len(vendor_lock_row(account)[2]) == 1)
+        limit = read_limit(account)
+        require(limit == request['quotaBytes'])
+        if limit:
+            from quota_accounting import validate_checkpoint, checkpoint_identity
+            eid = request['entitlementId']
+            require(policy.get('quotaCollectorExclusive') is True and policy['quotaEntitlements'][eid] == username)
+            ledger = json.loads((account_path.parent / ('quota-' + eid + '.json')).read_bytes())
+            validate_checkpoint(ledger, identity=checkpoint_identity(eid, account), period_id=account['quotaPeriodId'])
+            require(ledger['status'] == 'confirmed' and ledger['usedBytes'] < limit)
+        else:
+            require(not account.get('quotaPeriodId'))
+    return engine, account, path, current
+
+
+def unlock_ip(request, account_path, receipt_path, digest):
+    # A stale click is a terminal no-op. Store the answer for receipt-only recovery.
+    result = dict(status='success', verified=True, action='unlock_ip', commandId=request['commandId'],
+                  nodeId=request['nodeId'], entitlementId=request['entitlementId'],
+                  restrictionGeneration=request['restrictionGeneration'], applied=False)
+    try:
+        engine, account, path, current = ip_unlock_plan(request, account_path)
+    except (ValueError, OSError, KeyError, TypeError, RecoveryConflict):
+        save(receipt_path, {'hash': digest, 'status': 'succeeded', 'result': result})
+        return result
+    target = clear_reasons(current, ['ip_limit'])
+    save(receipt_path, {'hash': digest, 'status': 'dispatching'})
+    save(path, dict(current, phase='applying', transition='unlock_ip', commandId=request['commandId']))
+    vendor_access('unlock', account, 'ip_limit', engine)
+    account.pop('sshLockFingerprint' if account['protocol'] == 'ssh' else 'vendorLockOwned', None)
+    account['access'] = 'active'
+    guard(account, CONFIG)
+    require(observed(account['protocol'], account['username'])['present'])
+    save(account_path, account)
+    at = dt.datetime.now(dt.timezone.utc).isoformat()
+    save(path, dict(target, phase='confirmed', confirmedAt=at, transition='unlock_ip', commandId=request['commandId']))
+    result.update(applied=True, restrictions=[], restrictionPhase='confirmed', access='normal', unlockedAt=at)
+    save(receipt_path, {'hash': digest, 'status': 'succeeded', 'result': result})
+    return result
+
+
 def preflight(request, account_path):
     """Read-only deterministic validation for the receipt path, under the held lock.
 
@@ -1101,6 +1168,38 @@ def execute_account(request, account_path, target_restriction=None):
     return {'status': 'success', 'verified': True, 'access': action}
 
 
+def read_or_sample_telemetry():
+    latest = Path('/var/lib/wiralink-vpn-telemetry/latest.json')
+    if latest.is_file():
+        try:
+            cached = json.loads(latest.read_text())
+            if isinstance(cached, dict) and cached.get('version') == 1:
+                checked = dt.datetime.fromisoformat(str(cached['checkedAt']).replace('Z', '+00:00'))
+                if (dt.datetime.now(dt.timezone.utc) - checked).total_seconds() <= 180:
+                    return cached
+        except Exception:
+            pass
+    at = dt.datetime.now(dt.timezone.utc).isoformat()
+    for target in ('1.1.1.1', '8.8.8.8'):
+        try:
+            proc = subprocess.run(
+                ['/usr/bin/ping', '-n', '-c', '2', '-W', '2', '-w', '4', target],
+                capture_output=True, text=True, timeout=6,
+                env={**os.environ, 'LC_ALL': 'C'},
+            )
+            match = re.search(r'(?:rtt|round-trip).*?=\s*[\d.]+/([\d.]+)/', proc.stdout)
+            loss = re.search(r'(\d+(?:\.\d+)?)% packet loss', proc.stdout)
+            if match and loss:
+                ms, pct = float(match[1]), float(loss[1])
+                if 0 <= ms <= 60000 and 0 <= pct < 100:
+                    return {'version': 1, 'status': 'ok', 'target': target, 'checkedAt': at,
+                            'latencyMs': round(ms, 2), 'packetLossPercent': pct}
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    return {'version': 1, 'status': 'unreachable', 'target': '8.8.8.8',
+            'checkedAt': at, 'latencyMs': None, 'packetLossPercent': 100}
+
+
 def main():
     os.umask(0o077)
     require(os.geteuid() == 0)
@@ -1116,7 +1215,7 @@ def main():
         require(backup['identity']['nodeId'] == request['nodeId'])
         return backup
     if request.get('action') == 'capabilities':
-        return {'status': 'success', 'version': 1, 'absoluteExpiry': True, 'activationValidity': True, 'exactUserDelete': True, 'receiptLookup': True, 'credentialStdin': True, 'observation': True, 'recoverySnapshot': True, 'automaticCleanup': False}
+        return {'status': 'success', 'version': 1, 'absoluteExpiry': True, 'activationValidity': True, 'quotaPolicyVersion': 2, 'exactUserDelete': True, 'receiptLookup': True, 'credentialStdin': True, 'observation': True, 'recoverySnapshot': True, 'automaticCleanup': False}
     if request.get('action') == 'dispatchPolicy':
         # Read-only readiness evidence; never include credentials or account state.
         with mutation_lock():
@@ -1131,6 +1230,10 @@ def main():
             actions = [action for action in ('create', 'renew', 'repair', 'revoke', 'suspend', 'resume')
                        if action in policy.get('allowedActions', [])]
             extra = {}
+            if 'unlock_ip' in policy.get('allowedActions', []):
+                extra['unlockIp'] = True
+            if policy.get('quotaCollectorExclusive') is True:
+                extra['quotaPolicyVersion'] = 2
             if policy.get('panelRecoveryEnabled') and 'replacementSelection' not in policy:
                 from replacement_restore import panel_status
                 extra['panelRecovery'] = panel_status(sys.modules[__name__],policy)
@@ -1145,6 +1248,8 @@ def main():
             return {'status': 'success', 'version': 1, 'host': host, 'machineId': machine,
                     'nodeId': policy['nodeId'], 'installationId': policy['installationId'],
                     'actions': actions, **extra}
+    if request.get('action') == 'telemetry':
+        return read_or_sample_telemetry()
     if request.get('action') == 'health':
         services = {name: subprocess.run(['systemctl', 'is-active', '--quiet', name], timeout=5).returncode == 0 for name in ['ssh', 'dropbear', 'xray', 'nginx', 'haproxy', 'apisellvpn', 'slowdns']}
         xray = all(services[name] for name in ['xray', 'nginx', 'haproxy'])
@@ -1253,6 +1358,8 @@ def main():
     require('quotaEnrollment' in request or not (STATE / 'circuit-breaker.json').exists())
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with mutation_lock():
+        if request['action'] == 'unlock_ip':
+            require('quotaEnrollment' not in request and policy['nodeId'] == request['nodeId'])
         if 'quotaEnrollment' in request:
             import quota_create_enrollment
             return quota_create_enrollment.handle(sys.modules[__name__], request)
@@ -1275,6 +1382,8 @@ def main():
             require(receipt['hash'] == digest and receipt['status'] == 'succeeded')
             return receipt['result']
         account_path = STATE / ('account-' + request['entitlementId'] + '.json')
+        if request['action'] == 'unlock_ip':
+            return unlock_ip(request, account_path, receipt_path, digest)
         # A deterministically rejected command must not leave a dispatching
         # receipt behind: managed consumers treat every non-succeeded receipt as
         # a node-wide fence. Preflight mirrors execute()'s pre-mutation checks.

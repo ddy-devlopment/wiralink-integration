@@ -37,8 +37,10 @@ def scan(root=ROOT):
         for kind, pattern in PATTERNS.items():
             if re.search(pattern, raw):
                 problems.append([str(rel), kind])
-        # Public dotted IPv4 literals are not needed in fresh-only source.
+        # Only the two fixed public telemetry destinations are shipped in the bridge.
         for literal in re.findall(rb'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])', raw):
+            if rel.as_posix() in ('sources/bridge.py', 'tools/audit.py') and literal in (b'1.1.1.1', b'8.8.8.8'):
+                continue
             if literal not in (b'127.0.0.1', b'0.0.0.0', b'255.255.255.255'):
                 problems.append([str(rel), 'embedded-ipv4'])
         if p.suffix == '.py':

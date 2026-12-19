@@ -26,14 +26,28 @@ def identity(entitlement_id, account):
     return checkpoint_identity(entitlement_id, account)
 
 
+def purchased_progress(request, days, threshold, renewal=False):
+    periods, remainder = divmod(days, threshold)
+    if 'quotaAllowanceGiB' not in request:
+        # Preserve previously frozen orders, including their old remainder rule.
+        return 0 if periods else days
+    base, limit = request['quotaAllowanceGiB'], request.get('quotaGiB')
+    require(request['protocol'] != 'ssh' and type(base) is int and 1 <= base <= 8388607
+            and type(limit) is int and 1 <= limit <= 8388607 and threshold <= 2147483647
+            and request['purchasedDays'] <= 365, 'QUOTA_ALLOWANCE_INVALID')
+    if not renewal or periods:
+        require(limit == base * max(1, periods), 'QUOTA_ALLOWANCE_MISMATCH')
+    return remainder
+
+
 def initial_progress(request):
     """Explicit purchase terms only; absent terms do not migrate old accounts."""
-    if 'purchasedDays' not in request and 'quotaRefreshDays' not in request:
+    if not any(key in request for key in ('purchasedDays', 'quotaRefreshDays', 'quotaAllowanceGiB')):
         return {}
     days, threshold = request.get('purchasedDays'), request.get('quotaRefreshDays')
     require(type(days) is int and 1 <= days <= 366 and type(threshold) is int and threshold > 0,
             'QUOTA_THRESHOLD_INVALID')
-    progress = days if days < threshold else 0
+    progress = purchased_progress(request, days, threshold)
     return {'quotaRefreshDays': threshold,
             'quotaProgressDays': progress if request['protocol'] != 'ssh' and request.get('quotaGiB', 0) > 0 else 0}
 
@@ -103,7 +117,7 @@ def prepare_renewal(request, account, account_path):
     reset = request.get('resetUsage', False)
     require(type(reset) is bool, 'QUOTA_RESET_INVALID')
     fields = ('purchasedDays', 'quotaRefreshDays', 'quotaProgressDaysBefore')
-    aware = any(key in request for key in fields)
+    aware = 'quotaAllowanceGiB' in request or any(key in request for key in fields)
     require(not reset or aware, 'QUOTA_THRESHOLD_REQUIRED')
     if not aware:
         # A managed account cannot silently fall back to the legacy quota policy.
@@ -118,7 +132,8 @@ def prepare_renewal(request, account, account_path):
     finite = request['protocol'] != 'ssh' and request.get('quotaGiB', 0) > 0
     should_reset = finite and before + days >= threshold
     require(reset == should_reset, 'QUOTA_THRESHOLD_MISMATCH')
-    plan = {'progress': 0 if not finite or should_reset else before + days,
+    progress = purchased_progress(request, before + days, threshold, renewal=True)
+    plan = {'progress': progress if finite else 0,
             'threshold': threshold, 'reset': reset}
     if request['protocol'] == 'ssh':
         return plan

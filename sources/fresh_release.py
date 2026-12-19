@@ -368,7 +368,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
                               xrayLimiterCoverage='accepted-source-window-v1',
                               xrayLimiterLogUtcOffsetMinutes=logger_offset)
                 validate(policy, policy['machineId'])
-                policy['allowedActions'].append('repair')
+                policy['allowedActions'].extend(['repair', 'unlock_ip'])
             write(root / 'policy.json', policy)
             enrolled = {'writers': {}}
             vendor_manifest = {}

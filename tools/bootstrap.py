@@ -492,29 +492,26 @@ def repeat_result(stage):
         pass
     return unknown
 
-def upgrade_empty_node(bundle_root, node_id, apply=False):
-    """One reviewed transition, before the first managed account. No activation replay."""
+def upgrade_node(bundle_root, node_id, apply=False):
+    """Upgrade a verified v1.1.0 installation in place without replaying activation."""
     require(node_id and str(uuid.UUID(node_id)) == node_id, 'EXPECTED_NODE_ID_REQUIRED')
     # bundle() already checked every byte against the descriptor embedded in install.sh.
     sources = bundle_root / 'sources'
     sys.path.insert(0, str(sources))
     import fresh_release as fs
     import node_identity
-    import bridge
-    from types import SimpleNamespace
-    from replacement_restore import panel_status
     from vendor_guard import verify_vendor_manifest
     from xray_loaded_config import legacy_writer_guard
 
     root = NODE_ROOT_PATH
     state = root / 'state'
     fence = state / 'circuit-breaker.json'
-    old_digest = 'd3aa6d0a8589a30ddc6659eebdde9ad99a496147c68ea6ae51e28752545e17e2'
-    changed = {'bridge.py', 'integration_release.py', 'replacement_restore.py', 'replacement_batch.py'}
+    old_digest = 'f05eeba3bfeade21b0ecc0e81fba56015177ce4d85bbfea26a46ed48bcd756c5'
+    changed = {'bridge.py', 'integration_release.py', 'fresh_release.py', 'quota_reset.py'}
     def load(path):
         return json.loads(fs.read(path), object_pairs_hook=fs.unique)
 
-    require(RELEASE['tag'] == 'v1.1.0', 'UPGRADE_TARGET_UNSUPPORTED')
+    require(RELEASE['tag'] == 'v1.2.0', 'UPGRADE_TARGET_UNSUPPORTED')
     manifest = load(bundle_root / 'manifest.json')
     target = {k[8:]: v['sha256'] for k, v in manifest['files'].items() if k.startswith('sources/')}
     fs.native_preflight(sources)
@@ -531,20 +528,19 @@ def upgrade_empty_node(bundle_root, node_id, apply=False):
         require(host in detect_global_ipv4s() and node_id == policy['nodeId'] and
                 all(policy[k] == installation[k] for k in ('nodeId', 'installationId', 'machineId', 'host')),
                 'NODE_IDENTITY_MISMATCH')
-        require(installation['acceptance'] == 'pending' and installation['readyForSales'] is False and
-                policy['mutations'] is True and not any(k in policy for k in ('replacementSelection',
-                'panelSelectionHash', 'replacementRestoreEnabled', 'managedExpiryHistorySha256')) and
-                policy['quotaEntitlements'] == {} and policy['sshLimiterEntitlements'] == policy['xrayLimiterEntitlements'] == []
-                and load(state / 'managed-expiry-inventory.json') == {'version': 1, 'generation': 0, 'entries': {}}
-                and {p.name for p in state.iterdir()} <= {'managed-expiry-inventory.json', 'vendor-maintenance.json',
-                    'quota-last-run.json', 'ssh-limiter-last-run.json', 'xray-limiter-last-run.json'}
-                and panel_status(SimpleNamespace(STATE=state, CONFIG=bridge.CONFIG, MARKERS=bridge.MARKERS), policy) == 'empty',
-                'UNUSED_NODE_REQUIRED')
+        require(policy['mutations'] is True and policy.get('managedExpiryEnabled') is True and
+                policy.get('quotaCollectorExclusive') is True and isinstance(policy.get('allowedActions'), list) and
+                {'create', 'renew', 'suspend', 'resume'} <= set(policy['allowedActions']) and
+                not any(k in policy for k in ('replacementSelection', 'panelSelectionHash',
+                    'replacementRestoreEnabled', 'managedExpiryHistorySha256')), 'POLICY_UNSUPPORTED')
+        require(not os.path.lexists(state / 'managed-expiry-pending.json') and
+                all(load(p).get('status') == 'succeeded' for p in state.glob('command-*.json')) and
+                all(load(p).get('phase') == 'confirmed' for p in state.glob('restriction-account-*.json')),
+                'PENDING_COMMAND')
         require(policy['vendorManifest'] == str(root / 'vendor-manifest.json'), 'VENDOR_PATH_CHANGED')
         receipt = load(root / 'fresh-release.json')
-        require(receipt['status'] == 'activated' and receipt['vendor'] == load(root / 'vendor-manifest.json')
-                and sha(json.dumps(receipt['sources'], sort_keys=True).encode()) == old_digest,
-                'V1_0_0_RECEIPT_REQUIRED')
+        require(receipt['status'] == 'activated' and receipt['vendor'] == load(root / 'vendor-manifest.json'),
+                'ACTIVATION_RECEIPT_REQUIRED')
         verify_vendor_manifest(root / 'vendor-manifest.json')
         raw = fs.read(root / 'source-manifest.json')
         require(sha(raw) == installation['sourceManifestSha256'] and
@@ -553,21 +549,28 @@ def upgrade_empty_node(bundle_root, node_id, apply=False):
         require(set(current) == set(target) and all(sha(fs.read(root / n)) == current[n] for n in target),
                 'INSTALLED_SOURCE_CHANGED')
         if current == target:
+            require('unlock_ip' in policy['allowedActions'], 'POLICY_UNSUPPORTED')
             return 'already-current'
-        require(sha(raw) == old_digest and {n for n in target if current[n] != target[n]} == changed
-                and fs.read(STAGE_PATH / 'source-manifest.json') == raw, 'V1_0_0_REQUIRED')
+        require(sha(raw) == old_digest and {n for n in target if current[n] != target[n]} == changed and
+                'unlock_ip' not in policy['allowedActions'], 'V1_1_0_REQUIRED')
         before = {n: fs.read(root / n) for n in sorted(changed)}
         after = {n: fs.read(sources / n) for n in before}
-        require(all(sha(after[n]) == target[n] and fs.read(STAGE_PATH / 'sources' / n) == before[n]
-                    for n in before), 'UPGRADE_SOURCE_CHANGED')
+        require(all(sha(after[n]) == target[n] for n in before), 'UPGRADE_SOURCE_CHANGED')
         if not apply:
             return 'upgrade-available'
-        before.update({'source-manifest.json': raw, 'installation.json': fs.read(root / 'installation.json')})
+        before.update({'source-manifest.json': raw, 'installation.json': fs.read(root / 'installation.json'),
+                       'policy.json': fs.read(root / 'policy.json')})
+        backup = STAGE_PATH / ('before-v120-' + uuid.uuid4().hex)
+        backup.mkdir(mode=0o700)
+        for name, data in before.items():
+            fs.write(backup / name, data)
+        require(all(fs.read(backup / name) == data for name, data in before.items()), 'BACKUP_UNCONFIRMED')
+        after['policy.json'] = json.dumps(dict(policy, allowedActions=policy['allowedActions'] + ['unlock_ip']), sort_keys=True).encode()
         new_raw = json.dumps(target, sort_keys=True).encode()
         after['source-manifest.json'] = new_raw
         after['installation.json'] = json.dumps(dict(installation, sourceManifestSha256=sha(new_raw)), sort_keys=True).encode()
         # A crash leaves the normal writer fence in place. Never clear a pre-existing fence.
-        fs.write(fence, {'reason': 'UPGRADING_EMPTY_NODE_110'})
+        fs.write(fence, {'reason': 'UPGRADING_NODE_120'})
         try:
             for name, data in after.items():
                 fs.write(root / name, data)
@@ -584,7 +587,7 @@ def upgrade_empty_node(bundle_root, node_id, apply=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('quickstart', 'configure', 'preflight', 'install', 'status',
-                                          'check-upgrade', 'upgrade-empty'))
+                                          'check-upgrade', 'upgrade'))
     parser.add_argument('--host', default=os.environ.get('WIRALINK_HOST', ''))
     parser.add_argument('--node-id', default=os.environ.get('WIRALINK_NODE_ID', ''))
     parser.add_argument('--backup-recipient', default=os.environ.get('WIRALINK_BACKUP_RECIPIENT', ''))
@@ -609,9 +612,9 @@ def main():
     if human:
         print('WiraLink | Memeriksa paket installer...', flush=True)
     root = bundle(RELEASE)
-    if args.action in ('check-upgrade', 'upgrade-empty'):
+    if args.action in ('check-upgrade', 'upgrade'):
         require('--node-id' in sys.argv[2:], 'EXPECTED_NODE_ID_REQUIRED')
-        status = upgrade_empty_node(root, args.node_id, apply=args.action == 'upgrade-empty')
+        status = upgrade_node(root, args.node_id, apply=args.action == 'upgrade')
         print(json.dumps({'status': status, 'target': RELEASE['tag'], 'readyForSales': False}))
         return 0
     if args.action == 'configure':

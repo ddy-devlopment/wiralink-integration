@@ -4,20 +4,21 @@ Installer integrasi panel untuk **VPS fresh yang sudah terpasang vendor VPN**.
 Repo ini terpisah dari aplikasi panel/PPOB. Paket hanya berisi source integrasi,
 enam engine vendor yang dipin hash, dan template pengaturan.
 
-**v1.1.0** · Installer untuk node baru. Perbaikan dan pemulihan mendukung akun tanpa batas IP. Gunakan Node ID yang sama di panel dan installer agar backup cocok. Penjualan diaktifkan terpisah di Admin Web.
+**v1.2.0** · Kuota kelipatan durasi dan progres perpanjangan, buka kunci IP oleh admin, serta ping internet dari node. Gunakan Node ID yang sama di panel dan installer agar backup cocok. Penjualan diaktifkan terpisah di Admin Web.
 
-## Pembaruan dari v1.0.0 sebelum akun pertama
+## Pembaruan dari v1.1.0 (termasuk node yang sudah berisi akun)
 
-Hanya untuk instalasi v1.0.0 asli yang berhasil, masih kosong dan belum berjualan.
+Perbarui integrasi sebelum Panel v1.4.0. Gunakan instalasi v1.1.0 asli yang berhasil dan sesuai identitas panel.
 Pastikan Maintenance aktif, worker VPN/observasi mati, tidak ada pekerjaan tertunda,
-dan backup sudah diverifikasi. Unduh `install.sh` v1.1.0 sebagai `/root/wiralink-110.sh`,
+dan backup sudah diverifikasi. Unduh `install.sh` v1.2.0 sebagai `/root/wiralink-120.sh`,
 cocokkan SHA-256 dengan catatan rilis. Gunakan Node ID dari instalasi di VPS ini.
 
 ```bash
-bash /root/wiralink-110.sh check-upgrade --node-id UUID_NODE --json
+bash /root/wiralink-120.sh check-upgrade --node-id UUID_NODE --json
 ```
 
-Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-110.sh upgrade-empty --node-id UUID_NODE --json`.
+Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-120.sh upgrade --node-id UUID_NODE --json`.
+Installer menyimpan salinan file yang diganti ke direktori privat `before-v120-*` dalam folder staging. Data akun, periode kuota, riwayat dan mesin vendor tetap dipertahankan. Jika ada modifikasi lokal, periksa perbedaannya terlebih dahulu.
 Periksa lagi dengan `check-upgrade`: hasil harus `already-current`. Cek koneksi dan backup
 melalui panel. Status aktivasi awal bukan bukti versi upgrade. Jika ada kesalahan atau SSH terputus,
 periksa dahulu; jangan hapus pengunci, timpa file, atau ulangi `quickstart`.
@@ -30,7 +31,7 @@ Jalankan sebagai `root` di VPS VPN dengan vendor kompatibel. Ganti dua isian **k
 (
   set -eu
   cd /root
-  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.1.0
+  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.2.0
   curl -fsSL --proto '=https' "$url/install.sh" -o wiralink-install.sh
   curl -fsSL --proto '=https' "$url/SHA256SUMS" | awk '$2=="install.sh" {print $1 "  wiralink-install.sh"}' | sha256sum --check -
   bash /root/wiralink-install.sh quickstart --ensure-deps \
