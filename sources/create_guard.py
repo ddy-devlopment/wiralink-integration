@@ -8,7 +8,8 @@ def vacant_namespace(protocol, username, root=Path('/')):
     suffix = {'ssh': 'SSH', 'vmess': 'VM', 'vless': 'VL', 'trojan': 'TR'}[protocol]
     if not re.fullmatch(r'[A-Za-z0-9_]{3,20}', username):
         raise ValueError('CREATE_NAMESPACE_INVALID')
-    pattern = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(username + suffix) + r'\d{3}(?![A-Za-z0-9_])')
+    # The vendor SSH engine checks passwd and removes DB rows by prefix.
+    pattern = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(username + suffix) + r'\d{3}', re.I)
     sources = [root / 'etc/passwd', root / 'etc/shadow', root / 'etc/group', root / 'etc/xray/config.json', root / 'etc/xray/.lock.db', root / 'etc/xray/.userall.db']
     # Retired snapshots/checkpoints/history also reserve a previously used name.
     # A missing active account is never proof that its identity is brand new.

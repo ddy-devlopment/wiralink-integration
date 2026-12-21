@@ -62,6 +62,9 @@ def main():
     if requested == '/usr/bin/xp':
         from managed_expiry import dispatch_source
         filtered = dispatch_source(source_bytes, ROOT, fd)
+        if json.loads((ROOT / 'policy.json').read_text()).get('hybrid') is True:
+            from hybrid_jobs import run
+            return run(requested, fd)
         script_fd = os.memfd_create('wiralink-managed-expiry-filter', flags=0)
         with os.fdopen(os.dup(script_fd), 'wb') as stream:
             stream.write(filtered.encode())
@@ -72,6 +75,9 @@ def main():
     if requested in ('/usr/bin/cron_quota', '/usr/bin/cron_limitip', '/usr/bin/limitsship'):
         from vendor_job_ownership import dispatch_source
         policy = json.loads((ROOT / 'policy.json').read_text())
+        if policy.get('hybrid') is True:
+            from hybrid_jobs import run
+            return run(requested, fd)
         filtered = dispatch_source(requested, source_bytes, policy, ROOT / 'state')
         script_fd = os.memfd_create('wiralink-managed-job-filter', flags=0)
         with os.fdopen(os.dup(script_fd), 'wb') as stream:

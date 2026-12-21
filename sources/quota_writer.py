@@ -6,8 +6,6 @@ Each checkpoint is bound to the enrolled credential identity and quotaPeriodId.
 No external authority is needed to continue across ordinary process restarts.
 """
 import datetime as dt
-from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 from pathlib import Path
@@ -114,20 +112,8 @@ def sample_idle_restart(identity, account, ledger):
     return current
 
 
-@contextmanager
-def collector_lock():
-    with open('/run/lock/wiralink-vpn.lock', 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        previous = bridge._LOCK_FD
-        bridge._LOCK_FD = lock.fileno()
-        try:
-            yield
-        finally:
-            bridge._LOCK_FD = previous
-
-
 def scan():
-    with collector_lock():
+    with bridge.mutation_lock():
         from xray_loaded_config import legacy_writer_guard
         legacy_writer_guard(bridge.STATE)
         policy = json.loads(bridge.POLICY.read_text())
@@ -188,6 +174,12 @@ def scan():
             if check_epoch() is None:
                 return outcome()
             ledger_path = bridge.STATE / ('quota-' + identity + '.json')
+            # A preceding suspension can checkpoint every active identity before
+            # restarting Xray. Never apply the new epoch to a stale in-memory total.
+            if policy.get('hybrid'):
+                ledgers[identity] = json.loads(ledger_path.read_text())
+                validate_checkpoint(ledgers[identity], identity=checkpoint_identity(identity, account),
+                                    period_id=account['quotaPeriodId'])
             ledger = ledgers[identity]
             restriction_path = path.with_name('restriction-' + path.name)
             restriction = json.loads(restriction_path.read_text()) if restriction_path.exists() else None

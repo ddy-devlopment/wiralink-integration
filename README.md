@@ -1,24 +1,38 @@
 # WiraLink VPN Integration
 
-Installer integrasi panel untuk **VPS fresh yang sudah terpasang vendor VPN**.
+Installer integrasi panel untuk **VPS dengan vendor VPN yang kompatibel**, kosong atau berisi akun lama.
 Repo ini terpisah dari aplikasi panel/PPOB. Paket hanya berisi source integrasi,
 enam engine vendor yang dipin hash, dan template pengaturan.
 
-**v1.2.0** · Kuota kelipatan durasi dan progres perpanjangan, buka kunci IP oleh admin, serta ping internet dari node. Gunakan Node ID yang sama di panel dan installer agar backup cocok. Penjualan diaktifkan terpisah di Admin Web.
+**v1.3.0 · Hybrid Account Management.** Satu installer untuk pemasangan baru dan upgrade. Gunakan Node ID yang sama di panel dan installer agar backup cocok. Penjualan diaktifkan terpisah di Admin Web.
 
-## Pembaruan dari v1.1.0 (termasuk node yang sudah berisi akun)
+## Pilih mode per node
 
-Perbarui integrasi sebelum Panel v1.4.0. Gunakan instalasi v1.1.0 asli yang berhasil dan sesuai identitas panel.
+`--hybrid` saat `configure`, `quickstart`, `check-upgrade` atau `upgrade` mengaktifkan pemisahan akun. Untuk settings manual, gunakan `"hybrid": true` seperti contoh. Tanpa opsi ini pemasangan baru tetap mensyaratkan vendor kosong; upgrade biasa mempertahankan mode node. Tidak ada downgrade otomatis.
+
+- **Panel** hanya mengelola akun WiraLink. Akun manual dan lama tetap lokal. Sisa slot penjualan mengikuti kapasitas panel; sisakan ruang untuk pengguna manual saat mengatur kapasitas. Respons `health` juga memuat pemakaian CPU, RAM, disk `/` dan conntrack seluruh VPS bila tersedia, tanpa daftar pengguna.
+- **Vendor**: gunakan `menu` → 1 SSH atau 2 Xray, bahkan saat panel offline. Nomor pilihan, pertanyaan, hasil dan navigasi kembali menggunakan skrip asli Newbie. Buat, perpanjang, lihat daftar, kunci/buka, atur IP/kuota, trial dan hapus berdasarkan nama lengkap. Lisensi dan OTP vendor tetap berlaku. Pilihan 9 membuka Backup & Restore. Backup memakai tujuan pengiriman milik vendor. Simpan backup dan kunci secara privat.
+- **Administrasi**: cek login dan konfigurasi tidak me-restart Xray. Clear Logs mempertahankan `auth.log` dan `xray/access.log` untuk limiter. Restart Service mencatat trafik sebelum me-restart layanan VPN, termasuk instance OpenVPN aktif. SSH admin, cron, firewall dan UDP Custom dibiarkan berjalan. Setiap start UDP Custom pada Newbie 3.3.5 di lab menambah aturan INPUT dan menulis ulang NAT.
+- Adapter lokal memakai pengunci bersama. Expiry mengikuti tanggal provider (Xray WIB, SSH UTC); trial diperiksa setiap menit. Kuota vendor menghitung downlink, penggunaan dipertahankan saat terkunci. Batas IP Xray menggunakan log terbaru dan kelompok IPv4 /16; SSH memakai sesi langsung yang dapat diatribusikan. Dua pengamatan berlebih memicu kunci 15 menit; kunci manual tidak dibuka oleh timer. Perubahan konfigurasi Xray dapat memutus koneksi sementara.
+- Integrasi menyimpan menu asli dalam `vendor-originals`, menghentikan dan menonaktifkan SellVPN serta mengisolasi direktori API lama. Restore penuh, updater dan penulis alternatif yang bertabrakan tidak tersedia lewat menu Hybrid. Jangan jalankan salinan skrip asli atau menimpa wrapper saat ada transaksi.
+- Sebelum migrasi, simpan dan uji **backup vendor tiap VPS**. Pulihkan data VPN yang diperlukan dan uji koneksi lama **sebelum** memasang Hybrid. Jangan salin akun admin/sistem, cron, API, bridge atau state panel dari server lain. Xray harus cocok di keempat transport. Tanpa file IP, limiter vendor melewati akun tersebut. Konflik identitas, format atau versi yang tidak dikenali menghentikan pemasangan.
+- SSH hanya dapat dikelola bila DB dan OS cocok. Baris historis yang sudah kedaluwarsa tanpa akun OS tidak diaktifkan kembali. Login dengan ciri SSH vendor yang ketat namun tanpa DB atau dengan password DB usang dihitung sebagai `sshRetained`: nama dicadangkan, hash dan tanggal OS dipertahankan. Expiry OS tetap berlaku; menu, hapus otomatis dan limiter Hybrid tidak mengubah akun ini. Periksa terpisah bila perlu. Salinan `menu.1` yang identik diamankan agar login vendor tidak menimpa menu Hybrid; OTP tetap milik vendor.
+- Backup WiraLink melindungi state managed. Salinan konfigurasi bersama dapat memuat data vendor, tetapi tidak menjamin pemulihan akun manual, timer atau akun OS. Jangan restore seluruh file bersama di atas node aktif.
+
+## Pembaruan dari v1.2.0 (termasuk node yang sudah berisi akun)
+
+Gunakan instalasi v1.2.0 asli yang berhasil dan sesuai identitas panel, atau v1.3.0 yang akan diaktifkan Hybrid.
+Untuk node Hybrid kandidat `v130b3` dan `v130b6`, installer memeriksa manifest sumber, bukti aktivasi dan file vendor. `v130b3` mendapat sembilan perintah tambahan untuk menu asli; `v130b6` sudah memilikinya. Mode Hybrid dan salinan asli tetap dipertahankan.
 Pastikan Maintenance aktif, worker VPN/observasi mati, tidak ada pekerjaan tertunda,
-dan backup sudah diverifikasi. Unduh `install.sh` v1.2.0 sebagai `/root/wiralink-120.sh`,
+dan backup sudah diverifikasi. Unduh `install.sh` v1.3.0 sebagai `/root/wiralink-130.sh`,
 cocokkan SHA-256 dengan catatan rilis. Gunakan Node ID dari instalasi di VPS ini.
 
 ```bash
-bash /root/wiralink-120.sh check-upgrade --node-id UUID_NODE --json
+bash /root/wiralink-130.sh check-upgrade --node-id UUID_NODE --hybrid --json
 ```
 
-Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-120.sh upgrade --node-id UUID_NODE --json`.
-Installer menyimpan salinan file yang diganti ke direktori privat `before-v120-*` dalam folder staging. Data akun, periode kuota, riwayat dan mesin vendor tetap dipertahankan. Jika ada modifikasi lokal, periksa perbedaannya terlebih dahulu.
+Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-130.sh upgrade --node-id UUID_NODE --hybrid --json`.
+Installer menyimpan salinan file yang diganti ke direktori privat `before-v130-*` dalam folder staging. Data akun, periode kuota, riwayat dan mesin vendor tetap dipertahankan. Jika ada modifikasi lokal, periksa perbedaannya terlebih dahulu.
 Periksa lagi dengan `check-upgrade`: hasil harus `already-current`. Cek koneksi dan backup
 melalui panel. Status aktivasi awal bukan bukti versi upgrade. Jika ada kesalahan atau SSH terputus,
 periksa dahulu; jangan hapus pengunci, timpa file, atau ulangi `quickstart`.
@@ -31,10 +45,10 @@ Jalankan sebagai `root` di VPS VPN dengan vendor kompatibel. Ganti dua isian **k
 (
   set -eu
   cd /root
-  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.2.0
+  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.0
   curl -fsSL --proto '=https' "$url/install.sh" -o wiralink-install.sh
   curl -fsSL --proto '=https' "$url/SHA256SUMS" | awk '$2=="install.sh" {print $1 "  wiralink-install.sh"}' | sha256sum --check -
-  bash /root/wiralink-install.sh quickstart --ensure-deps \
+  bash /root/wiralink-install.sh quickstart --ensure-deps --hybrid \
     --backup-recipient 'BASE64_X25519_PUBLIC_KEY' \
     --panel-ssh-key 'ssh-ed25519 PANEL_PUBLIC_KEY'
 )
@@ -60,7 +74,7 @@ koneksi panel dan login VPN pelanggan tetap perlu diuji terpisah.
 - Mode interaktif/bertahap tetap didukung penuh:
 
 ```sh
-bash /root/wiralink-install.sh configure
+bash /root/wiralink-install.sh configure --hybrid
 bash /root/wiralink-install.sh preflight
 bash /root/wiralink-install.sh install
 bash /root/wiralink-install.sh status
@@ -92,7 +106,7 @@ Tidak ada pemasangan ulang. Gunakan `quickstart --json` untuk format mesin.
 - OS/vendor dipasang owner terlebih dahulu; profil vendor harus cocok dengan pin
   source/config/layout installer. Vendor lain ditolak oleh preflight.
 - Timezone WIB tetap, misalnya `Asia/Jakarta`.
-- Belum ada akun VPN pelanggan; admin SSH existing dipertahankan.
+- Profil Hybrid diuji di Newbie Tunneling 3.3.5. Untuk 3.3.3, kesesuaian sembilan perintah tambahan belum dikonfirmasi langsung. Jalankan `preflight` atau `check-upgrade` dan periksa bila hash berbeda. Akses SSH admin dipertahankan.
 
 Integrasi memasang SSH forced-command bridge, quota/expiry/IP limiter, penyesuaian
 proxy source, dan backup state v4 terenkripsi. Direktori runtime adalah

@@ -27,6 +27,14 @@ def _uuid(value):
     require(isinstance(value, str) and str(uuid.UUID(value)) == value)
 
 
+def hybrid_unmanaged_only(state, policy):
+    """For registration only. Vendor customers still make this an occupied restore target."""
+    _, current, accounts = enrollment.load(state)
+    return (policy.get('hybrid') is True and 'panelSelectionHash' not in policy
+            and 'replacementSelection' not in policy and 'managedExpiryHistorySha256' not in policy
+            and not current['entries'] and not accounts and not any(state.glob('command-*.json'))
+            and not os.path.lexists(state/inventory.PENDING) and not os.path.lexists(state/'managed-expiry-history.json'))
+
 def panel_status(bridge, policy):
     """The vendor can create customers outside the managed inventory."""
     if policy.get('panelRecoveryEnabled') is not True or 'replacementSelection' in policy:

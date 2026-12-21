@@ -27,10 +27,11 @@ def fields(entry):
         raise RecoveryConflict('SNAPSHOT_INVALID') from None
 
 
-def validate_snapshot(account):
+def validate_snapshot(account, *, local_trial=False):
     check(isinstance(account, dict), 'SNAPSHOT_INCOMPLETE')
     protocol, username = account.get('protocol'), account.get('username')
-    check(protocol in MARKERS and isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]{3,32}', username), 'SNAPSHOT_INVALID')
+    pattern = r'Trial-[X-Z0-9]{4}' if local_trial and protocol == 'ssh' else r'[A-Za-z0-9_]{3,32}'
+    check(protocol in MARKERS and isinstance(username, str) and re.fullmatch(pattern, username), 'SNAPSHOT_INVALID')
     data = account.get('data', {})
     secret = data.get('password' if protocol == 'ssh' else 'uuid')
     check(isinstance(secret, str) and 0 < len(secret) <= 128 and not any(c in secret for c in '\r\n\x00:'), 'SNAPSHOT_INCOMPLETE')
@@ -54,8 +55,8 @@ def rows(path):
     return [s.split() for s in path.read_text().splitlines() if s.strip()] if path.exists() else []
 
 
-def guard(account, config, root=Path('/'), allow_locked=False):
-    protocol, username, secret = validate_snapshot(account)
+def guard(account, config, root=Path('/'), allow_locked=False, *, local_trial=False):
+    protocol, username, secret = validate_snapshot(account, local_trial=local_trial)
     # Vendor lock records have no reliable reason: never interpret them as missing.
     locked = any(len(r) >= 2 and r[1] == username for r in rows(root / 'etc/xray/.lock.db'))
     check(allow_locked or not locked, 'REMOTE_RESTRICTION_PRESENT')

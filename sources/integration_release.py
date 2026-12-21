@@ -11,12 +11,12 @@ import stat
 import sys
 import tarfile
 
-VERSION = 'v1.2.0'
+VERSION = 'v1.3.0'
 HERE = Path(__file__).resolve().parent
 ROOTS = ('integration_install.py', 'integration_release.py', 'fresh_release.py',
          'fresh_activation.py', 'fresh_vendor_profile.py', 'fresh_install_support.py',
          'bridge.py', 'panel-entry.py', 'vendor_dispatch.py', 'quota_writer.py',
-         'ssh_limiter.py', 'xray_limiter.py', 'backup_export.py')
+         'ssh_limiter.py', 'xray_limiter.py', 'backup_export.py', 'hybrid_menu.py')
 MAX_BYTES = 8 * 1024 * 1024
 
 
@@ -99,7 +99,7 @@ def build(engine_directory, output):
         require(b'BEGIN OPENSSH PRIVATE KEY' not in raw, 'PRIVATE_PAYLOAD_REFUSED')
         payload['vendor-engine/' + name] = raw
     payload['README.md'] = read(HERE.parent / 'README.md')
-    payload['settings.example.json'] = canonical({'host': 'YOUR_VPS_IPV4', 'nodeId': 'NEW_NODE_UUID',
+    payload['settings.example.json'] = canonical({'host': 'YOUR_VPS_IPV4', 'nodeId': 'NEW_NODE_UUID', 'hybrid': True,
         'backupRecipient': 'BASE64_X25519_PUBLIC_KEY', 'panelSshPublicKey': 'ssh-ed25519 PANEL_PUBLIC_KEY'})
     payload['install.py'] = b'''#!/usr/bin/env python3
 import sys

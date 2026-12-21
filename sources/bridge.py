@@ -121,8 +121,11 @@ def run(args, **kwargs):
 @contextmanager
 def mutation_lock():
     global _LOCK_FD
-    with open(LOCK, 'a') as lock:
+    # /run is empty on boot. Cron and the installer must create the same private lock.
+    fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'r+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require(os.path.samestat(os.fstat(fd), os.lstat(LOCK)))
         previous = _LOCK_FD
         _LOCK_FD = lock.fileno()
         try:
@@ -150,6 +153,8 @@ def vendor_runner(args, _fence_intent=None, **kwargs):
     require((own.st_dev, own.st_ino) == (wanted.st_dev, wanted.st_ino))
     fcntl.flock(_LOCK_FD, fcntl.LOCK_EX | fcntl.LOCK_NB)
     if _fence_intent is not None:
+        from hybrid_jobs import checkpoint
+        checkpoint()
         require(not (STATE / 'circuit-breaker.json').exists())
         save(STATE / 'circuit-breaker.json', _fence_intent)
     return subprocess.run(args, pass_fds=(_LOCK_FD,), **kwargs)
@@ -172,8 +177,7 @@ def vendor_lock_row(account):
     matches = []
     for index, line in enumerate(lines):
         words = line.split()
-        if len(words) > 1 and words[0] in MARKERS.values() and words[1].startswith(username):
-            require(words[1] == username)  # Vendor unlock sed uses a username prefix.
+        if len(words) > 1 and words[0] in MARKERS.values() and words[1] == username:
             require(words == [MARKERS[account['protocol']], username, account['expiry'], account['data']['uuid']])
             matches.append(index)
     require(len(matches) <= 1)
@@ -345,9 +349,15 @@ def edit_config(protocol, username, action, expiry=None, saved_blocks=None):
             require(len(indexes) == 1)
             index = indexes[0] + 1
             lines[index:index] = [block['marker'], block['entry']]
-    candidate = ''.join(lines)
+    publish_config(original, ''.join(lines))
+
+
+def publish_config(original, candidate):
+    fence = STATE / 'circuit-breaker.json'
     if candidate == original:
         return
+    writer_guard()
+    require(service_ok())
     # Validate before replacing the live file; keep owner/mode and rollback only our write.
     tmp = CONFIG.with_name('.wiralink-' + secrets.token_hex(6) + '.json')
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -357,6 +367,8 @@ def edit_config(protocol, username, action, expiry=None, saved_blocks=None):
         run(['/usr/local/bin/xray', 'run', '-test', '-config', str(tmp)])
         previous = CONFIG.read_text()
         require(previous == original)
+        from hybrid_jobs import checkpoint
+        checkpoint()
         metadata = CONFIG.stat()
         os.chmod(tmp, metadata.st_mode & 0o777)
         os.chown(tmp, metadata.st_uid, metadata.st_gid)
@@ -923,6 +935,9 @@ def execute_account(request, account_path, target_restriction=None):
         with diagnostics.stage('vendor_dispatch'):
             if engine:
                 from vendor_local_adapter import run_create
+                if protocol != 'ssh' and local_policy.get('hybrid'):
+                    from hybrid_jobs import checkpoint
+                    checkpoint()
                 output = run_create(protocol, username, days=days, ip_limit=max(ip, 1),
                                     ip=local_policy.get('host'), password=request.get('password') if protocol == 'ssh' else None,
                                     quota_gib=quota, runner=vendor_runner, engine_dir=Path(engine),
@@ -1019,6 +1034,9 @@ def execute_account(request, account_path, target_restriction=None):
             # The quota period must be durable before any access can be enabled.
             # A later failure leaves the command/restriction intent unconfirmed.
             commit_reset(quota_plan, account, account_path, save)
+            if quota_plan['reset'] and local_policy.get('hybrid'):
+                # Subsequent pre-restart samples must bind to the newly durable period.
+                save(account_path, account)
         if protocol == 'ssh':
             if held:
                 require(observed(protocol, username)['present'] and own_ssh_lock)
@@ -1168,6 +1186,53 @@ def execute_account(request, account_path, target_restriction=None):
     return {'status': 'success', 'verified': True, 'access': action}
 
 
+def cpu_ticks(proc):
+    try:
+        with (proc / 'stat').open() as stream:
+            # guest and guest_nice already contribute to user/nice.
+            fields = stream.readline().split()
+            if not fields or fields[0] != 'cpu':
+                return None
+            ticks = [int(v) for v in fields[1:9]]
+        return sum(ticks), ticks[3] + ticks[4]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def server_resources(start, proc=Path('/proc')):
+    """Aggregate counters only. A missing counter must not fail a health check."""
+    result = {}
+    end = cpu_ticks(proc)
+    if start and end:
+        elapsed, idle = end[0] - start[0], end[1] - start[1]
+        if elapsed > 0 and 0 <= idle <= elapsed:
+            result['cpuPercent'] = round(100 * (elapsed - idle) / elapsed, 1)
+    try:
+        mem = {k: int(v) * 1024 for k, v, *_ in map(str.split, (proc / 'meminfo').read_text().splitlines())
+               if k in ('MemTotal:', 'MemAvailable:')}
+        total, available = mem['MemTotal:'], mem['MemAvailable:']
+        if total > 0 and 0 <= available <= total:
+            result['ram'] = {'used': total - available, 'total': total}
+    except (OSError, KeyError, ValueError):
+        pass
+    try:
+        disk = os.statvfs('/')
+        if disk.f_blocks and disk.f_frsize:
+            result['disk'] = {'used': (disk.f_blocks - disk.f_bfree) * disk.f_frsize,
+                              'total': disk.f_blocks * disk.f_frsize}
+    except OSError:
+        pass
+    try:
+        net = proc / 'sys/net/netfilter'
+        count = int((net / 'nf_conntrack_count').read_text())
+        limit = int((net / 'nf_conntrack_max').read_text())
+        if count >= 0 and limit > 0:
+            result['conntrack'] = {'used': count, 'total': limit}
+    except (OSError, ValueError):
+        pass
+    return result
+
+
 def read_or_sample_telemetry():
     latest = Path('/var/lib/wiralink-vpn-telemetry/latest.json')
     if latest.is_file():
@@ -1200,6 +1265,18 @@ def read_or_sample_telemetry():
             'checkedAt': at, 'latencyMs': None, 'packetLossPercent': 100}
 
 
+def connection_domain():
+    # Same source as the vendor's account renderer. Never return arbitrary file contents.
+    try:
+        value = CONFIG.with_name('domain').read_text(encoding='ascii').strip().lower()
+    except (OSError, UnicodeError):
+        return None
+    if (len(value) <= 253 and '.' in value and not value.replace('.', '').isdigit()
+            and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in value.split('.'))):
+        return value
+    return None
+
+
 def main():
     os.umask(0o077)
     require(os.geteuid() == 0)
@@ -1229,14 +1306,16 @@ def main():
             legacy_writer_guard(STATE)
             actions = [action for action in ('create', 'renew', 'repair', 'revoke', 'suspend', 'resume')
                        if action in policy.get('allowedActions', [])]
-            extra = {}
+            extra = {'connectionDomain': connection_domain()}
             if 'unlock_ip' in policy.get('allowedActions', []):
                 extra['unlockIp'] = True
             if policy.get('quotaCollectorExclusive') is True:
                 extra['quotaPolicyVersion'] = 2
             if policy.get('panelRecoveryEnabled') and 'replacementSelection' not in policy:
-                from replacement_restore import panel_status
+                from replacement_restore import panel_status, hybrid_unmanaged_only
                 extra['panelRecovery'] = panel_status(sys.modules[__name__],policy)
+                if extra['panelRecovery'] == 'occupied' and policy.get('hybrid') is True:
+                    extra['hybridUnmanagedOnly'] = hybrid_unmanaged_only(STATE, policy)
                 extra['panelFenceEvidence'] = True
                 if 'panelSelectionHash' in policy:
                     extra['replacementSelectionHash'] = policy['panelSelectionHash']
@@ -1251,9 +1330,14 @@ def main():
     if request.get('action') == 'telemetry':
         return read_or_sample_telemetry()
     if request.get('action') == 'health':
+        start = cpu_ticks(Path('/proc'))
+        since = time.monotonic()
         services = {name: subprocess.run(['systemctl', 'is-active', '--quiet', name], timeout=5).returncode == 0 for name in ['ssh', 'dropbear', 'xray', 'nginx', 'haproxy', 'apisellvpn', 'slowdns']}
         xray = all(services[name] for name in ['xray', 'nginx', 'haproxy'])
-        return {'status': 'success', 'version': 1, 'absoluteExpiry': True, 'receiptLookup': True, 'services': services, 'protocols': {'ssh': services['ssh'], 'vmess': xray, 'vless': xray, 'trojan': xray}}
+        time.sleep(max(0, 0.2 - (time.monotonic() - since)))
+        return {'status': 'success', 'version': 1, 'absoluteExpiry': True, 'receiptLookup': True,
+                'resources': server_resources(start), 'services': services,
+                'protocols': {'ssh': services['ssh'], 'vmess': xray, 'vless': xray, 'trojan': xray}}
     if request.get('action') == 'receipt':
         require(re.fullmatch(r'[A-Za-z0-9_-]{1,100}', request['commandId']))
         path = STATE / ('command-' + request['commandId'] + '.json')
@@ -1388,6 +1472,9 @@ def main():
         # receipt behind: managed consumers treat every non-succeeded receipt as
         # a node-wide fence. Preflight mirrors execute()'s pre-mutation checks.
         preflight(request, account_path)
+        if request['action'] == 'renew' and request.get('resetUsage') is True and policy.get('hybrid'):
+            from hybrid_jobs import checkpoint
+            checkpoint()
         save(receipt_path, {'hash': digest, 'status': 'dispatching'})
         result = execute(request, account_path)
         save(receipt_path, {'hash': digest, 'status': 'succeeded', 'result': result})

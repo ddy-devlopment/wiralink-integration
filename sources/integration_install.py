@@ -34,7 +34,8 @@ def preflight(bundle, digest, settings):
     release.require(settings['host'] in {a['local'] for i in addresses for a in i.get('addr_info', [])}, 'WRONG_HOST')
     machine = release.read(Path('/etc/machine-id')).decode().strip()
     release.require(re.fullmatch('[0-9a-f]{32}', machine) and machine != '0' * 32, 'MACHINE_ID_INVALID')
-    profile.validate_config(release.read_vendor_config(Path('/etc/xray/config.json')))
+    hybrid = settings.get('hybrid', False)
+    profile.validate_config(release.read_vendor_config(Path('/etc/xray/config.json')), hybrid)
     profile.logger_offset()
     pins = release.native_preflight(Path(bundle) / 'sources')
     for name, expected in pins.items():
@@ -50,19 +51,23 @@ def preflight(bundle, digest, settings):
     release.require(not subprocess.check_output(['atq'], timeout=15).strip(), 'PENDING_JOBS')
     ProxyChange().prepare()
     TargetFiles(Path('/'), settings['panelSshPublicKey']).prepare()
-    # Fresh means no protocol recovery rows or expiring customer OS accounts.
-    for protocol in ('ssh', 'vmess', 'vless', 'trojan'):
-        path = Path('/etc') / protocol / ('.' + protocol + '.db')
-        if path.exists():
-            release.require(not any(l.split() and l.split()[0] in ('#ssh#', '###', '#&', '#!')
-                for l in path.read_text().splitlines()), 'EXISTING_ACCOUNTS')
-    shadow = release.read(Path('/etc/shadow')).decode()
-    release.require(all(len(l.split(':')) == 9 and not l.split(':')[7] for l in shadow.splitlines()), 'EXISTING_SSH_EXPIRY')
+    counts = {}
+    if hybrid:
+        from hybrid_install import Change
+        counts = Change().prepare()
+    else:
+        for protocol in ('ssh', 'vmess', 'vless', 'trojan'):
+            path = Path('/etc') / protocol / ('.' + protocol + '.db')
+            if path.exists():
+                release.require(not any(l.split() and l.split()[0] in ('#ssh#', '###', '#&', '#!')
+                    for l in path.read_text().splitlines()), 'EXISTING_ACCOUNTS')
+        shadow = release.read(Path('/etc/shadow')).decode()
+        release.require(all(len(l.split(':')) == 9 and not l.split(':')[7] for l in shadow.splitlines()), 'EXISTING_SSH_EXPIRY')
     for service in ('ssh', 'xray', 'nginx', 'haproxy', 'cron'):
         subprocess.run(['systemctl', 'is-active', '--quiet', service], check=True, capture_output=True, timeout=15)
     return {'status': 'preflight-passed', 'host': settings['host'], 'machineId': machine,
             'nodeId': settings['nodeId'], 'manifestSha256': digest,
-            'files': len(manifest['files']), 'readyForSales': False}
+            'files': len(manifest['files']), 'hybrid': hybrid, 'vendorAccounts': counts, 'readyForSales': False}
 
 
 def install(bundle, digest, settings):

@@ -72,7 +72,7 @@ def observe_sessions(usernames):
     return parse_sessions(processes, sockets, usernames)
 
 
-NAME = r'[A-Za-z0-9_]{3,32}'
+NAME = r'(?:[A-Za-z0-9_]{3,32}|Trial-[X-Z0-9]{4})'
 OWNER = re.compile(r'(?:sshd|sshd-session): (' + NAME + r')(?: \[priv\]|@.*)')
 DAEMON = re.compile(r'(?:/\S*/)?(dropbear|sshd)(?:\s|$)')
 

@@ -22,13 +22,13 @@ npm package, API service, installer, or menu wrapper is needed. Xray lock needs
 the protocol section anchors already present in /etc/xray/.lock.db; touch alone
 does not create them. Unlock rebuilds fixed blocks, including the vendor's
 #vmesxhttp spelling. The caller must reject incompatible layout/client fields,
-ambiguous usernames (including prefix matches in unlock's sed deletion), and
+ambiguous usernames and
 foreign or malformed lock rows before dispatch.
 
 The originals asynchronously send AUTH_KEY/account state to BACKEND_URL and
 optionally Telegram using /etc/bot/.bot.db. After verifying the *original* bytes,
-we remove only the eight pinned notification dispatch lines. Mutation code is
-unchanged. No curl call is then reachable in these reviewed scripts. A clean
+we remove the eight pinned notification dispatch lines and require a field
+boundary in unlock's sed deletion. No curl call is then reachable. A clean
 environment also avoids inherited Bash startup files/functions and credentials.
 Notification delivery, if wanted, belongs after the caller's verified receipt.
 
@@ -203,6 +203,9 @@ def _engine(action, directory):
     for notification in (b'        send_telegram &\n', b'        send_webhook &\n'):
         _require(source.count(notification) == 4, 'VENDOR_ENGINE_INCOMPATIBLE')
         source = source.replace(notification, b'')
+    if action == 'unlock':
+        _require(source.count(b' $user/d') == 3, 'VENDOR_ENGINE_INCOMPATIBLE')
+        source = source.replace(b' $user/d', b' $user /d')
     return source.decode('utf-8'), digest
 
 

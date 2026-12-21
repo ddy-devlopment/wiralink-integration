@@ -148,6 +148,9 @@ def run(filesystem=Path('/'), *, stage_path=None, installation=None, unit=UNIT):
                 journal['errors'].append({'phase': 'cron-restore', 'error': type(error).__name__,
                                           'detail': str(error)[:500]})
             for unit, row in journal.get('otherWriters', {}).items():
+                if unit == 'apisellvpn.service' and installation.get('hybrid') and journal.get('releaseOutcome') == 'activated':
+                    row['phase'] = 'disabled-by-hybrid'
+                    continue
                 if row['initial'] != 'active' or row['phase'] == 'observed':
                     continue
                 if not safe:

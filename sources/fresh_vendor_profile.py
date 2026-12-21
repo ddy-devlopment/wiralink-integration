@@ -77,12 +77,16 @@ def proxy_candidate(haproxy, nginx):
     return xray_proxy_source.transform(haproxy, nginx)
 
 
-def validate_config(raw):
+def validate_config(raw, hybrid=False):
+    if hybrid:
+        from hybrid_accounts import split_config
+        raw, _ = split_config(raw)
     require(xray_layout(raw) == XRAY_LAYOUT_SHA256, 'XRAY_LAYOUT_CHANGED')
 
 
 def settings(value):
-    require(isinstance(value, dict) and set(value) == {'host', 'nodeId', 'backupRecipient', 'panelSshPublicKey'},
+    require(isinstance(value, dict) and set(value) - {'hybrid'} == {'host', 'nodeId', 'backupRecipient', 'panelSshPublicKey'}
+            and type(value.get('hybrid', False)) is bool,
             'SETTINGS_FIELDS_INVALID')
     require(str(ipaddress.IPv4Address(value['host'])) == value['host']
             and ipaddress.IPv4Address(value['host']).is_global, 'HOST_INVALID')

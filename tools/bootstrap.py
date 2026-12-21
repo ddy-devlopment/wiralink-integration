@@ -43,7 +43,9 @@ STATUS_TEXT = {
 }
 HINTS = {
     'EXISTING_STATE_INSPECT_STATUS': 'Data instalasi sebelumnya ditemukan. Jangan hapus data atau ulangi quickstart.',
-    'EXISTING_ACCOUNTS': 'Akun VPN sudah ada. Installer ini mengharuskan node baru tanpa akun pelanggan.',
+    'EXISTING_ACCOUNTS': 'Akun VPN sudah ada. Periksa backup dan gunakan mode Hybrid pada vendor kompatibel.',
+    'HYBRID_SSH_INCOMPLETE': 'Data SSH vendor dan akun OS belum cocok. Periksa hasil restore.',
+    'HYBRID_VENDOR_CHANGED': 'Skrip atau jadwal vendor tidak cocok dengan versi yang diuji.',
     'GLOBAL_IPV4_NOT_DETECTED': 'IPv4 publik tidak terdeteksi. Periksa jaringan dan opsi --host.',
     'MULTIPLE_GLOBAL_IPV4_SPECIFY_HOST': 'Ada beberapa IPv4 publik. Tentukan alamat dengan --host.',
     'PENDING_JOBS': 'Ada tugas terjadwal yang belum selesai.',
@@ -58,6 +60,11 @@ def summary(payload):
     print(STATUS_TEXT.get(status, '[PERIKSA] Hasil aktivasi belum terkonfirmasi.') if isinstance(status, str) else '[PERIKSA] Status tidak tersedia.')
     if payload.get('cronRestoration') == 'confirmed':
         print('[OK] Status awal cron sudah dipulihkan.')
+    if status == 'preflight-passed' and payload.get('hybrid') is True:
+        counts = payload['vendorAccounts']
+        print('Akun vendor (tanpa impor):', ', '.join(f'{p}: {counts[p]}' for p in ('ssh','vmess','vless','trojan')))
+        if counts.get('sshRetained'):
+            print('SSH lama hanya dipertahankan di OS (tanpa perubahan otomatis):', counts['sshRetained'])
     errors = payload.get('errors')
     if isinstance(errors, list):
         if errors:
@@ -354,6 +361,8 @@ def configure(root, args=None, *, settings_path=None, detector=None):
     if sources_dir not in sys.path:
         sys.path.insert(0, sources_dir)
     from fresh_vendor_profile import settings as validate
+    if getattr(args, 'hybrid', False):
+        value['hybrid'] = True
     value = validate(value)
     with settings.open('x', encoding='utf-8') as out:
         json.dump(value, out)
@@ -492,8 +501,8 @@ def repeat_result(stage):
         pass
     return unknown
 
-def upgrade_node(bundle_root, node_id, apply=False):
-    """Upgrade a verified v1.1.0 installation in place without replaying activation."""
+def upgrade_node(bundle_root, node_id, apply=False, hybrid=False):
+    """Upgrade pinned installations in place, preserving an existing Hybrid setup."""
     require(node_id and str(uuid.UUID(node_id)) == node_id, 'EXPECTED_NODE_ID_REQUIRED')
     # bundle() already checked every byte against the descriptor embedded in install.sh.
     sources = bundle_root / 'sources'
@@ -506,12 +515,13 @@ def upgrade_node(bundle_root, node_id, apply=False):
     root = NODE_ROOT_PATH
     state = root / 'state'
     fence = state / 'circuit-breaker.json'
-    old_digest = 'f05eeba3bfeade21b0ecc0e81fba56015177ce4d85bbfea26a46ed48bcd756c5'
-    changed = {'bridge.py', 'integration_release.py', 'fresh_release.py', 'quota_reset.py'}
+    old_digest = 'ef02a5b093dd77e86e13240b60d7722286f3c37b0e1545eabbe8f1ad6cc47762'
+    hybrid_b3_digest = '8e10652aac96d769ba6ce7d0fccc5ca877d6fa0bc560ce0fb23ca520e0c7a6be'
+    hybrid_b6_digest = 'fad675d8af6ad6dac55716c2318f6a98caed3265bd214e7e431587c89e1947d6'
     def load(path):
         return json.loads(fs.read(path), object_pairs_hook=fs.unique)
 
-    require(RELEASE['tag'] == 'v1.2.0', 'UPGRADE_TARGET_UNSUPPORTED')
+    require(RELEASE['tag'] == 'v1.3.0', 'UPGRADE_TARGET_UNSUPPORTED')
     manifest = load(bundle_root / 'manifest.json')
     target = {k[8:]: v['sha256'] for k, v in manifest['files'].items() if k.startswith('sources/')}
     fs.native_preflight(sources)
@@ -543,42 +553,77 @@ def upgrade_node(bundle_root, node_id, apply=False):
                 'ACTIVATION_RECEIPT_REQUIRED')
         verify_vendor_manifest(root / 'vendor-manifest.json')
         raw = fs.read(root / 'source-manifest.json')
-        require(sha(raw) == installation['sourceManifestSha256'] and
-                {p.name for p in root.glob('*.py')} == set(target), 'SOURCE_SET_CHANGED')
         current = json.loads(raw, object_pairs_hook=fs.unique)
-        require(set(current) == set(target) and all(sha(fs.read(root / n)) == current[n] for n in target),
+        require(sha(raw) == installation['sourceManifestSha256'] and set(current) <= set(target) and
+                {p.name for p in root.glob('*.py')} == set(current), 'SOURCE_SET_CHANGED')
+        require(all(sha(fs.read(root / n)) == current[n] for n in current),
                 'INSTALLED_SOURCE_CHANGED')
-        if current == target:
-            require('unlock_ip' in policy['allowedActions'], 'POLICY_UNSUPPORTED')
+        require('unlock_ip' in policy['allowedActions'] and policy.get('managedExpiryUnmanagedMode') == 'retain', 'POLICY_UNSUPPORTED')
+        from hybrid_install import Change, verify
+        installed_hybrid = policy.get('hybrid') is True
+        if installed_hybrid:
+            require(receipt.get('hybrid', {}).get('phase') == 'installed' and receipt.get('sources') == current,
+                    'ACTIVATION_RECEIPT_REQUIRED')
+            verify(receipt['vendor'])
+        if current == target and (not hybrid or installed_hybrid):
             return 'already-current'
-        require(sha(raw) == old_digest and {n for n in target if current[n] != target[n]} == changed and
-                'unlock_ip' not in policy['allowedActions'], 'V1_1_0_REQUIRED')
-        before = {n: fs.read(root / n) for n in sorted(changed)}
-        after = {n: fs.read(sources / n) for n in before}
-        require(all(sha(after[n]) == target[n] for n in before), 'UPGRADE_SOURCE_CHANGED')
+        if installed_hybrid:
+            require(sha(raw) in (hybrid_b3_digest, hybrid_b6_digest), 'UPGRADE_SOURCE_UNSUPPORTED')
+        else:
+            require((sha(raw) == old_digest or current == target) and 'hybrid' not in policy, 'V1_2_0_REQUIRED')
+        changed = {n for n in target if target[n] != current.get(n)}
+        added = changed - set(current)
+        before = {n: fs.read(root / n) for n in sorted(changed - added)}
+        after = {n: fs.read(sources / n) for n in sorted(changed)}
+        require(all(sha(after[n]) == target[n] for n in after), 'UPGRADE_SOURCE_CHANGED')
+        # b6 already has both wrapper groups, verified against the receipt above.
+        change = None
+        if (installed_hybrid and sha(raw) == hybrid_b3_digest) or (hybrid and not installed_hybrid):
+            change = Change(policy)
+        if change:
+            counts = change.prepare()
         if not apply:
             return 'upgrade-available'
         before.update({'source-manifest.json': raw, 'installation.json': fs.read(root / 'installation.json'),
-                       'policy.json': fs.read(root / 'policy.json')})
-        backup = STAGE_PATH / ('before-v120-' + uuid.uuid4().hex)
+                       'policy.json': fs.read(root / 'policy.json'), 'fresh-release.json': fs.read(root / 'fresh-release.json'),
+                       'vendor-manifest.json': fs.read(root / 'vendor-manifest.json')})
+        backup = STAGE_PATH / ('before-v130-' + uuid.uuid4().hex)
         backup.mkdir(mode=0o700)
         for name, data in before.items():
             fs.write(backup / name, data)
         require(all(fs.read(backup / name) == data for name, data in before.items()), 'BACKUP_UNCONFIRMED')
-        after['policy.json'] = json.dumps(dict(policy, allowedActions=policy['allowedActions'] + ['unlock_ip']), sort_keys=True).encode()
+        if change:
+            receipt['vendor'].update(change.pins)
+            after['vendor-manifest.json'] = json.dumps(receipt['vendor'], sort_keys=True).encode()
+            if not installed_hybrid:
+                receipt['hybrid'] = {'phase': 'installed', 'vendorAccounts': counts}
+                after['policy.json'] = json.dumps(dict(policy, hybrid=True), sort_keys=True).encode()
+        after['fresh-release.json'] = json.dumps(dict(receipt, sources=target), sort_keys=True).encode()
         new_raw = json.dumps(target, sort_keys=True).encode()
         after['source-manifest.json'] = new_raw
         after['installation.json'] = json.dumps(dict(installation, sourceManifestSha256=sha(new_raw)), sort_keys=True).encode()
         # A crash leaves the normal writer fence in place. Never clear a pre-existing fence.
-        fs.write(fence, {'reason': 'UPGRADING_NODE_120'})
+        fs.write(backup / 'upgrade.json', {'added': sorted(added), 'hybrid': installed_hybrid or change is not None})
+        fs.write(fence, {'reason': 'UPGRADING_NODE_130'})
         try:
+            if change:
+                change.apply()
             for name, data in after.items():
                 fs.write(root / name, data)
             require(all(fs.read(root / n) == data for n, data in after.items()), 'UPGRADE_READBACK_FAILED')
+            verify_vendor_manifest(root / 'vendor-manifest.json')
         except BaseException:
             for name, data in before.items():
                 fs.write(root / name, data)
-            require(all(fs.read(root / n) == data for n, data in before.items()), 'ROLLBACK_UNCONFIRMED')
+            for name in added:
+                if os.path.lexists(root / name):
+                    require(fs.read(root / name) == after[name], 'ROLLBACK_CONFLICT')
+                    fs.remove(root / name)
+            if change:
+                change.rollback()
+            require(all(fs.read(root / n) == data for n, data in before.items()) and
+                    not any(os.path.lexists(root / n) for n in added), 'ROLLBACK_UNCONFIRMED')
+            verify_vendor_manifest(root / 'vendor-manifest.json')
             fs.remove(fence)
             raise
         fs.remove(fence)
@@ -593,6 +638,7 @@ def main():
     parser.add_argument('--backup-recipient', default=os.environ.get('WIRALINK_BACKUP_RECIPIENT', ''))
     parser.add_argument('--panel-ssh-key', default=os.environ.get('WIRALINK_PANEL_SSH_KEY', ''))
     parser.add_argument('--ensure-deps', action='store_true')
+    parser.add_argument('--hybrid', action='store_true', help='Aktifkan menu lokal dan pemisahan akun vendor.')
     parser.add_argument('--json', action='store_true', help='Cetak JSON untuk otomasi atau pendaftaran node.')
     args = parser.parse_args()
     human = sys.stdout.isatty() and not args.json
@@ -614,7 +660,7 @@ def main():
     root = bundle(RELEASE)
     if args.action in ('check-upgrade', 'upgrade'):
         require('--node-id' in sys.argv[2:], 'EXPECTED_NODE_ID_REQUIRED')
-        status = upgrade_node(root, args.node_id, apply=args.action == 'upgrade')
+        status = upgrade_node(root, args.node_id, apply=args.action == 'upgrade', hybrid=args.hybrid)
         print(json.dumps({'status': status, 'target': RELEASE['tag'], 'readyForSales': False}))
         return 0
     if args.action == 'configure':

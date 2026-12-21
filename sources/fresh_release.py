@@ -33,7 +33,7 @@ WRITERS = {
 RECIPIENT_SHA256 = None  # Fresh settings supply the public recipient.
 ENTRYPOINTS = ('bridge', 'vendor_dispatch', 'vendor_local_adapter', 'quota_writer',
                'ssh_limiter', 'backup_export', 'backup_restore', 'managed_expiry',
-               'vendor_job_ownership', 'vendor_maintenance_scheduler', 'fresh_activation')
+               'vendor_job_ownership', 'vendor_maintenance_scheduler', 'fresh_activation', 'hybrid_menu')
 
 
 def require(ok, code):
@@ -202,7 +202,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
     config_raw = read_vendor_config(at('/etc/xray/config.json'))
     config_sha = digest(config_raw)
     if fresh:
-        profile.validate_config(config_raw)
+        profile.validate_config(config_raw, installation.get('hybrid', False))
         logger_offset = profile.logger_offset()
     elif config_sha != CONFIG_SHA256:
         raise ValueError('FRESH_RELEASE_CONFIG_CHANGED')
@@ -288,7 +288,12 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
         cron_original = maintenance.read_cron(root_cron_path)
         suspended = maintenance.suspended_cron(cron_original['raw'], fresh_install=fresh)
         require(maintenance.listed_cron() == maintenance.cron_body(cron_original['raw']), 'ROOT_CRON_TOOL_MISMATCH')
-        proxy = target_files = None
+        proxy = target_files = hybrid = None
+        if installation.get('hybrid'):
+            from hybrid_install import Change
+            hybrid = Change()
+            counts = hybrid.prepare()
+            require(counts == json.loads(read(stage / 'install-intent.json'))['vendorAccounts'], 'VENDOR_ACCOUNTS_CHANGED')
         if fresh:
             from fresh_install_support import ProxyChange, TargetFiles
             proxy = ProxyChange(filesystem)
@@ -303,6 +308,8 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
             files[maintenance.ROOT_CRON] = (cron_original['raw'], cron_original['mode'],
                                            cron_original['uid'], cron_original['gid'])
             files[maintenance.CPU_CRON] = (cpu_raw, stat.S_IMODE(cpu_info.st_mode), cpu_info.st_uid, cpu_info.st_gid)
+            if hybrid:
+                files.update({str(p): (data, stat.S_IMODE(p.stat().st_mode), 0, 0) for p, data in hybrid.before.items()})
             for name in proxy.paths:
                 files[name] = (proxy.before[name], *proxy.metadata[name])
             for name in target_files.paths:
@@ -405,6 +412,13 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
                 vendor_manifest[name] = digest(wrapper.encode())
                 vendor_manifest[name + '.wiralink-original'] = sha
             vendor_manifest.update({str(ROOT / 'vendor-engine' / name): sha for name, sha in pins.items()})
+            if hybrid:
+                journal['hybrid'] = {'phase': 'intent', 'vendorAccounts': counts}
+                write(journal_path, journal)
+                hybrid.apply()
+                vendor_manifest.update(hybrid.pins)
+                policy['hybrid'] = True
+                journal['hybrid']['phase'] = 'installed'
             write(root / 'writer-enrollment.json', enrolled)
             write(root / 'vendor-manifest.json', vendor_manifest)
             if fresh:
@@ -448,6 +462,8 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
                 recover('proxy', proxy.rollback)
             if target_files is not None:
                 recover('target-files', target_files.rollback)
+            if hybrid is not None and 'hybrid' in journal:
+                recover('hybrid', hybrid.rollback)
             for name in reversed(changed):
                 def restore(name=name):
                     raw, mode = originals[name]

@@ -1,1 +1,1 @@
-{"backupRecipient":"BASE64_X25519_PUBLIC_KEY","host":"YOUR_VPS_IPV4","nodeId":"NEW_NODE_UUID","panelSshPublicKey":"ssh-ed25519 PANEL_PUBLIC_KEY"}
+{"backupRecipient":"BASE64_X25519_PUBLIC_KEY","host":"YOUR_VPS_IPV4","hybrid":true,"nodeId":"NEW_NODE_UUID","panelSshPublicKey":"ssh-ed25519 PANEL_PUBLIC_KEY"}
