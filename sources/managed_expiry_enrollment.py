@@ -15,7 +15,7 @@ import stat
 import managed_expiry_inventory as inventory
 from recovery_guard import validate_snapshot
 from activation_validity import confirmed_expiry
-from create_guard import vacant_namespace
+from create_guard import occupied_suffixes
 
 LOCK = Path('/run/lock/wiralink-vpn.lock')
 MAX_RECORD = 4 * 1024 * 1024
@@ -161,13 +161,11 @@ def create(policy, state, lock_fd, request, dispatch):
         return receipt['result']
     require(not os.path.lexists(completion), 'COMPLETION_EXISTS')
     require(identity not in current['entries'] and identity not in accounts, 'IDENTITY_RESERVED')
-    inventory.assert_create_namespace(current, request['protocol'], request.get('username'))
-    # Complete read-only preflight before publishing the node-wide fence. The
-    # dispatch callback repeats these checks inside bridge.execute() only after
-    # the pending marker and dispatching receipt exist; a deterministic rejection
-    # there would leave that fence blocking every unrelated mutation forever.
+    # Check before publishing pending. Replay above never draws a new name.
     require(len(current['entries']) < inventory.MAX_ACCOUNTS and len(accounts) < inventory.MAX_ACCOUNTS, 'INVENTORY_BOUND')
-    vacant_namespace(request['protocol'], request['username'])
+    used = occupied_suffixes(request['protocol'], request['username'],
+                             reserved=(entry['username'] for entry in current['entries'].values()))
+    require(not used or policy.get('vendorEngineDirectory'), 'CREATE_NAMESPACE_OCCUPIED')
     intent = {'version': 1, 'phase': 'dispatching', 'commandId': command, 'entitlementId': identity,
               'protocol': request['protocol'], 'requestedUsername': request['username'],
               'requestSha256': request_hash(request), 'beforeSha256': inventory.digest(before),
@@ -175,7 +173,7 @@ def create(policy, state, lock_fd, request, dispatch):
               'historySha256': policy.get('managedExpiryHistorySha256')}
     write(state / inventory.PENDING, intent)
     write(command_path, {'hash': request_hash(request), 'status': 'dispatching'})
-    result = dispatch()
+    result = dispatch(used)
     assert_held_lock(lock_fd)
     require(json.loads(read(state / inventory.PENDING)) == intent, 'PENDING_CHANGED')
     account_raw = read(state / ('account-' + identity + '.json'))

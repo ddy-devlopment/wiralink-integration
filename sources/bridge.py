@@ -21,7 +21,7 @@ from recovery_guard import guard, validate_snapshot, RecoveryConflict
 from vendor_guard import verify_vendor_manifest
 from restriction_state import restrict, authorize_resume, terminal, active_reasons, clear_reasons
 from ssh_access import shadow_hash, fingerprint, owned_lock
-from create_guard import vacant_namespace
+from create_guard import occupied_suffixes
 import ssh_sessions
 import activation_validity
 
@@ -620,7 +620,6 @@ def preflight(request, account_path):
         from quota_reset import initial_progress, prepare_create
         initial_progress(request)
         prepare_create(request, account_path, POLICY)
-        vacant_namespace(protocol, username)
         expiry = cutoff(protocol, request['targetExpiresAt'])
         days = (dt.date.fromisoformat(expiry) - dt.datetime.now(WIB).date()).days
         require(1 <= days <= 366)
@@ -630,8 +629,9 @@ def preflight(request, account_path):
         if protocol == 'ssh':
             require(re.fullmatch(r'[A-Za-z0-9@#$!_-]{6,32}', request.get('password', '')))
         script = BASE / ('create_' + protocol + '.sh.wiralink-original')
-        require(vendor_engine()[0] is not None or script.is_file())
-        return
+        used = occupied_suffixes(protocol, username)
+        require(vendor_engine()[0] is not None or (script.is_file() and not used))
+        return used
     # Renew: mirror execute()'s transition validation and execute_account()'s
     # renewal gate up to their first mutations (restriction intent / quota reset).
     if current:
@@ -690,7 +690,7 @@ def preflight(request, account_path):
             require(current_limit.is_file() and current_limit.read_text().strip() == str(quota * 1024 ** 3))
 
 
-def execute(request, account_path):
+def execute(request, account_path, *, used_suffixes=None):
     """Persist restriction intent before access changes; crashes never imply unlock."""
     writer_guard()
     action = request['action']
@@ -753,7 +753,7 @@ def execute(request, account_path):
             target = clear_reasons(current, ['expiry', 'quota'] if request.get('resetUsage') is True else ['expiry'], expiry)
         current.update(phase='applying', commandId=request.get('commandId'), transition=action)
         save(restriction_path, current)
-    result = execute_account(request, account_path, target_restriction=target)
+    result = execute_account(request, account_path, target_restriction=target, used_suffixes=used_suffixes)
     if activation_relative:
         complete_activation(request, account_path, result)
     if transition:
@@ -834,7 +834,7 @@ def complete_activation(request, account_path, result):
         result['snapshot'] = account
 
 
-def execute_account(request, account_path, target_restriction=None):
+def execute_account(request, account_path, target_restriction=None, *, used_suffixes=None):
     writer_guard()
     action, protocol, username = request['action'], request['protocol'], request['username']
     engine, local_policy = vendor_engine()
@@ -916,7 +916,7 @@ def execute_account(request, account_path, target_restriction=None):
         from quota_reset import initial_progress, prepare_create, initialize_create
         progress = initial_progress(request)
         quota_create = prepare_create(request, account_path, POLICY)
-        vacant_namespace(protocol, username)
+        require(used_suffixes is not None and (engine or not used_suffixes))
         expiry = cutoff(protocol, request['targetExpiresAt'])
         days = (dt.date.fromisoformat(expiry) - dt.datetime.now(WIB).date()).days
         require(1 <= days <= 366)
@@ -938,7 +938,7 @@ def execute_account(request, account_path, target_restriction=None):
                 if protocol != 'ssh' and local_policy.get('hybrid'):
                     from hybrid_jobs import checkpoint
                     checkpoint()
-                output = run_create(protocol, username, days=days, ip_limit=max(ip, 1),
+                output = run_create(protocol, username, used_suffixes=used_suffixes, days=days, ip_limit=max(ip, 1),
                                     ip=local_policy.get('host'), password=request.get('password') if protocol == 'ssh' else None,
                                     quota_gib=quota, runner=vendor_runner, engine_dir=Path(engine),
                                     lock_db=Path('/etc/xray/.lock.db')).stdout
@@ -949,7 +949,8 @@ def execute_account(request, account_path, target_restriction=None):
         with diagnostics.stage('output_identity'):
             data = parse_output(output)
             remote = data['username']
-            require(re.fullmatch(re.escape(username + SUFFIX[protocol]) + r'\d{3}', remote))
+            require(re.fullmatch(re.escape(username + SUFFIX[protocol]) + r'[0-9]{3}', remote)
+                    and remote[-3:] not in used_suffixes)
         with diagnostics.stage('observation'):
             state = observed(protocol, remote)
         with diagnostics.stage('presence'):
@@ -1458,7 +1459,7 @@ def main():
         if managed and request['action'] == 'create':
             return enrolled_create(
                 policy, STATE, _LOCK_FD, request,
-                lambda: execute(request, STATE / ('account-' + request['entitlementId'] + '.json')))
+                lambda used: execute(request, STATE / ('account-' + request['entitlementId'] + '.json'), used_suffixes=used))
         receipt_path = STATE / ('command-' + request['commandId'] + '.json')
         digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
         if receipt_path.exists():
@@ -1471,12 +1472,12 @@ def main():
         # A deterministically rejected command must not leave a dispatching
         # receipt behind: managed consumers treat every non-succeeded receipt as
         # a node-wide fence. Preflight mirrors execute()'s pre-mutation checks.
-        preflight(request, account_path)
+        used = preflight(request, account_path)
         if request['action'] == 'renew' and request.get('resetUsage') is True and policy.get('hybrid'):
             from hybrid_jobs import checkpoint
             checkpoint()
         save(receipt_path, {'hash': digest, 'status': 'dispatching'})
-        result = execute(request, account_path)
+        result = execute(request, account_path, used_suffixes=used)
         save(receipt_path, {'hash': digest, 'status': 'succeeded', 'result': result})
         return result
 

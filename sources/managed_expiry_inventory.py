@@ -156,13 +156,6 @@ def retirement_plan(inventory_raw, accounts, manifest_raw, records):
             'requiredReceipt': 'durable_intent_before_inventory_compare_and_swap', 'executable': False}
 
 
-def assert_create_namespace(inventory, protocol, requested_username):
-    """Pre-create enrollment seam: retained names prohibit silent vendor suffix reuse."""
-    require(protocol in PROTOCOLS and re.fullmatch(r'[A-Za-z0-9_]{3,20}', requested_username or ''), 'CREATE_IDENTITY')
-    pattern = re.compile(re.escape(requested_username + SUFFIX[protocol]) + r'\d{3}')
-    require(not any(pattern.fullmatch(entry['username']) for entry in inventory['entries'].values()), 'CREATE_NAMESPACE_RESERVED')
-
-
 def assert_cas(plan, current_raw, receipt):
     """Pure CAS precondition only; does not prove lock ownership or write anything."""
     require(plan.get('kind') == 'retirement_plan_only' and digest(current_raw) == plan['beforeSha256']

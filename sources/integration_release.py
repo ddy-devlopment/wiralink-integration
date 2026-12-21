@@ -11,7 +11,7 @@ import stat
 import sys
 import tarfile
 
-VERSION = 'v1.3.1'
+VERSION = 'v1.3.2'
 HERE = Path(__file__).resolve().parent
 ROOTS = ('integration_install.py', 'integration_release.py', 'fresh_release.py',
          'fresh_activation.py', 'fresh_vendor_profile.py', 'fresh_install_support.py',

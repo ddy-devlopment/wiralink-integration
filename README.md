@@ -4,7 +4,9 @@ Installer integrasi panel untuk **VPS dengan vendor VPN yang kompatibel**, koson
 Repo ini terpisah dari aplikasi panel/PPOB. Paket hanya berisi source integrasi,
 enam engine vendor yang dipin hash, dan template pengaturan.
 
-**v1.3.1 · Hybrid Account Management.** Installer mengenali skrip menu asli Newbie 3.3.3 dan 3.3.5 yang cocok dengan hash terverifikasi. Gunakan Node ID yang sama di panel dan installer agar backup cocok. Penjualan diaktifkan terpisah di Admin Web.
+**v1.3.2 · Hybrid Account Management.** Nama dasar pesanan SSH, VMess, VLESS dan Trojan boleh dipakai berulang. Bila nama akhir sudah terpakai, hanya pengacakan tiga angka bawaan Newbie yang diulang sebelum akun ditulis. Format nama dan menu manual tetap sama.
+
+Installer mengenali skrip menu asli Newbie 3.3.3 dan 3.3.5 yang cocok dengan hash terverifikasi. Gunakan Node ID yang sama di panel dan installer agar backup cocok. Penjualan diaktifkan terpisah di Admin Web.
 
 ## Pilih mode per node
 
@@ -19,19 +21,19 @@ enam engine vendor yang dipin hash, dan template pengaturan.
 - SSH hanya dapat dikelola bila DB dan OS cocok. Baris historis yang sudah kedaluwarsa tanpa akun OS tidak diaktifkan kembali. Login dengan ciri SSH vendor yang ketat namun tanpa DB atau dengan password DB usang dihitung sebagai `sshRetained`: nama dicadangkan, hash dan tanggal OS dipertahankan. Expiry OS tetap berlaku; menu, hapus otomatis dan limiter Hybrid tidak mengubah akun ini. Periksa terpisah bila perlu. Salinan `menu.1` yang identik diamankan agar login vendor tidak menimpa menu Hybrid; OTP tetap milik vendor.
 - Backup WiraLink melindungi state managed. Salinan konfigurasi bersama dapat memuat data vendor, tetapi tidak menjamin pemulihan akun manual, timer atau akun OS. Jangan restore seluruh file bersama di atas node aktif.
 
-## Pembaruan dari v1.2.0 atau v1.3.0 (termasuk node yang sudah berisi akun)
+## Pembaruan dari v1.2.0, v1.3.0 atau v1.3.1 (termasuk node yang sudah berisi akun)
 
-Gunakan instalasi asli yang berhasil dan sesuai identitas panel. Node Hybrid v1.3.0 yang sudah berjalan di Newbie 3.3.5 tidak perlu diperbarui khusus untuk patch ini.
+Gunakan instalasi asli yang berhasil dan sesuai identitas panel.
 Untuk node Hybrid kandidat `v130b3` dan `v130b6`, installer memeriksa manifest sumber, bukti aktivasi dan file vendor. `v130b3` mendapat sembilan perintah tambahan untuk menu asli; `v130b6` sudah memilikinya. Mode Hybrid dan salinan asli tetap dipertahankan.
 Pastikan Maintenance aktif, worker VPN/observasi mati, tidak ada pekerjaan tertunda,
-dan backup sudah diverifikasi. Unduh `install.sh` v1.3.1 sebagai `/root/wiralink-131.sh`,
+dan backup sudah diverifikasi. Unduh `install.sh` v1.3.2 sebagai `/root/wiralink-132.sh`,
 cocokkan SHA-256 dengan catatan rilis. Gunakan Node ID dari instalasi di VPS ini.
 
 ```bash
-bash /root/wiralink-131.sh check-upgrade --node-id UUID_NODE --hybrid --json
+bash /root/wiralink-132.sh check-upgrade --node-id UUID_NODE --hybrid --json
 ```
 
-Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-131.sh upgrade --node-id UUID_NODE --hybrid --json`.
+Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-132.sh upgrade --node-id UUID_NODE --hybrid --json`.
 Installer menyimpan salinan file yang diganti ke direktori privat `before-v130-*` dalam folder staging. Data akun, periode kuota, riwayat dan mesin vendor tetap dipertahankan. Jika ada modifikasi lokal, periksa perbedaannya terlebih dahulu.
 Periksa lagi dengan `check-upgrade`: hasil harus `already-current`. Cek koneksi dan backup
 melalui panel. Status aktivasi awal bukan bukti versi upgrade. Jika ada kesalahan atau SSH terputus,
@@ -45,7 +47,7 @@ Jalankan sebagai `root` di VPS VPN dengan vendor kompatibel. Ganti dua isian **k
 (
   set -eu
   cd /root
-  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.1
+  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.2
   curl -fsSL --proto '=https' "$url/install.sh" -o wiralink-install.sh
   curl -fsSL --proto '=https' "$url/SHA256SUMS" | awk '$2=="install.sh" {print $1 "  wiralink-install.sh"}' | sha256sum --check -
   bash /root/wiralink-install.sh quickstart --ensure-deps --hybrid \

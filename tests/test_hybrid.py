@@ -12,7 +12,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'sources'))
 import fresh_vendor_profile as profile
-from create_guard import vacant_namespace
+from create_guard import occupied_suffixes
 import hybrid_accounts as vendor
 import hybrid_jobs as jobs
 import fresh_release as fs
@@ -237,6 +237,11 @@ class HybridTests(unittest.TestCase):
             with self.subTest(hybrid=hybrid):
                 self.check_archive_upgrade('v130b7-docs', hybrid)
 
+    def test_patch_from_public_131_preserves_mode_and_wrappers(self):
+        for hybrid in (False, True):
+            with self.subTest(hybrid=hybrid):
+                self.check_archive_upgrade('v131', hybrid)
+
     def check_archive_upgrade(self, version, hybrid):
         import hybrid_install as installer
         archives = list((PROJECT / 'dist' / version).glob('*.tar.gz'))
@@ -417,9 +422,8 @@ class HybridTests(unittest.TestCase):
             (root / 'etc/ssh').mkdir(parents=True)
             for name in ('abcSSH123', 'ABCssh123', 'abcSSH123more'):
                 (root / 'etc/ssh/.ssh.db').write_text('#ssh# ' + name + ' example\n')
-                with self.assertRaisesRegex(ValueError, 'OCCUPIED'):
-                    vacant_namespace('ssh', 'abc', root)
-            vacant_namespace('ssh', 'abcd', root)
+                self.assertEqual(occupied_suffixes('ssh', 'abc', root), {'123'})
+            self.assertFalse(occupied_suffixes('ssh', 'abcd', root))
 
     def test_projection_roundtrip_and_drift(self):
         from hybrid_accounts import split_config, blocks_for, XRAY

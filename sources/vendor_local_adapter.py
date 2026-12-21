@@ -110,7 +110,7 @@ def check_lock_db(path=LOCK_DB):
              'VENDOR_LOCK_DB_INCOMPATIBLE')
 
 
-def prepare_create(protocol, source, ip):
+def prepare_create(protocol, source, ip, *, used_suffixes):
     """Return pinned create source with notifications removed and local IPv4.
 
     source must be original bytes. Licensing definitions, invocations and the
@@ -140,14 +140,25 @@ def prepare_create(protocol, source, ip):
     else:
         discovery = 'IP=$(curl -sS ipv4.icanhazip.com)\n'
     _require(prepared.count(discovery) == 1, 'VENDOR_ENGINE_INCOMPATIBLE')
-    return prepared.replace(discovery, 'IP=' + local_ip + '\n')
+    # Repeat only Newbie's original assignment, never its account writes.
+    # The source hash above pins the variable and line for each engine.
+    name = 'Login' if protocol == 'ssh' else 'user'
+    draw = lines[13 if protocol == 'ssh' else 11]
+    _require(draw.startswith(name + '=') and prepared.count(draw) == 1, 'VENDOR_ENGINE_INCOMPATIBLE')
+    _require(isinstance(used_suffixes, set) and len(used_suffixes) < 1000 and
+             all(re.fullmatch('[0-9]{3}', s) for s in used_suffixes), 'VENDOR_SUFFIX_INVALID')
+    retry = '|'.join(sorted(used_suffixes))
+    guarded = ('while :; do\n' + draw + '  case "${' + name + ': -3}" in\n'
+               + (f'    {retry}) continue ;;\n' if retry else '')
+               + '    [0-9][0-9][0-9]) break ;;\n    *) exit 1 ;;\n  esac\ndone\n')
+    return prepared.replace(discovery, 'IP=' + local_ip + '\n').replace(draw, guarded)
 
 
-def run_create(protocol, username, *, days, ip_limit, ip, password=None, quota_gib=0,
+def run_create(protocol, username, *, days, ip_limit, ip, used_suffixes, password=None, quota_gib=0,
                runner=subprocess.run, engine_dir=ENGINE_DIR, lock_db=LOCK_DB):
     """Dispatch only; return CompletedProcess for caller-owned creation diagnostics.
 
-    Caller must hold the mutation lock, enforce writer policy/vacant namespace,
+    Caller must hold the mutation lock, check writer policy and occupied suffixes,
     persist creation intent, and verify identity/expiry/limits/loaded configuration
     before publishing success. runner may inject pass_fds for the held lock; it
     must honor the clean environment. Nonzero exits remain unconfirmed errors.
@@ -168,7 +179,8 @@ def run_create(protocol, username, *, days, ip_limit, ip, password=None, quota_g
                  'VENDOR_PASSWORD_INVALID')
     else:
         _require(password is None, 'VENDOR_PASSWORD_INVALID')
-    source = prepare_create(protocol, _read_engine(Path(engine_dir) / ('create_' + protocol + '.sh')), ip)
+    source = prepare_create(protocol, _read_engine(Path(engine_dir) / ('create_' + protocol + '.sh')), ip,
+                            used_suffixes=used_suffixes)
     if protocol != 'ssh':
         check_lock_db(lock_db)
     args = [username, str(days), str(ip_limit), str(quota_gib)]
