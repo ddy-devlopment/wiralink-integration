@@ -518,10 +518,11 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False):
     old_digest = 'ef02a5b093dd77e86e13240b60d7722286f3c37b0e1545eabbe8f1ad6cc47762'
     hybrid_b3_digest = '8e10652aac96d769ba6ce7d0fccc5ca877d6fa0bc560ce0fb23ca520e0c7a6be'
     hybrid_b6_digest = 'fad675d8af6ad6dac55716c2318f6a98caed3265bd214e7e431587c89e1947d6'
+    v130_digest = '1ec39f7edce3e126470daccc6eb6964a48cf9641d9551ae8c1da2b1ba46f94ce'
     def load(path):
         return json.loads(fs.read(path), object_pairs_hook=fs.unique)
 
-    require(RELEASE['tag'] == 'v1.3.0', 'UPGRADE_TARGET_UNSUPPORTED')
+    require(RELEASE['tag'] == 'v1.3.1', 'UPGRADE_TARGET_UNSUPPORTED')
     manifest = load(bundle_root / 'manifest.json')
     target = {k[8:]: v['sha256'] for k, v in manifest['files'].items() if k.startswith('sources/')}
     fs.native_preflight(sources)
@@ -568,15 +569,15 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False):
         if current == target and (not hybrid or installed_hybrid):
             return 'already-current'
         if installed_hybrid:
-            require(sha(raw) in (hybrid_b3_digest, hybrid_b6_digest), 'UPGRADE_SOURCE_UNSUPPORTED')
+            require(sha(raw) in (hybrid_b3_digest, hybrid_b6_digest, v130_digest), 'UPGRADE_SOURCE_UNSUPPORTED')
         else:
-            require((sha(raw) == old_digest or current == target) and 'hybrid' not in policy, 'V1_2_0_REQUIRED')
+            require((sha(raw) in (old_digest, v130_digest) or current == target) and 'hybrid' not in policy, 'UPGRADE_SOURCE_UNSUPPORTED')
         changed = {n for n in target if target[n] != current.get(n)}
         added = changed - set(current)
         before = {n: fs.read(root / n) for n in sorted(changed - added)}
         after = {n: fs.read(sources / n) for n in sorted(changed)}
         require(all(sha(after[n]) == target[n] for n in after), 'UPGRADE_SOURCE_CHANGED')
-        # b6 already has both wrapper groups, verified against the receipt above.
+        # b6 and v1.3.0 Hybrid already have both wrapper groups, verified above.
         change = None
         if (installed_hybrid and sha(raw) == hybrid_b3_digest) or (hybrid and not installed_hybrid):
             change = Change(policy)

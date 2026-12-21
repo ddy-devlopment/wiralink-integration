@@ -232,6 +232,11 @@ class HybridTests(unittest.TestCase):
     def test_hybrid_menu_update_preserves_installed_wrappers(self):
         self.check_archive_upgrade('v130b6', True)
 
+    def test_patch_from_public_130_preserves_mode_and_wrappers(self):
+        for hybrid in (False, True):
+            with self.subTest(hybrid=hybrid):
+                self.check_archive_upgrade('v130b7-docs', hybrid)
+
     def check_archive_upgrade(self, version, hybrid):
         import hybrid_install as installer
         archives = list((PROJECT / 'dist' / version).glob('*.tar.gz'))
@@ -279,7 +284,7 @@ class HybridTests(unittest.TestCase):
                 for name in installer.COMMANDS:
                     fs.write(installed/name, 'original ' + name)
                 for name in installer.MENU_COMMANDS:
-                    if version == 'v130b6':
+                    if version != 'v130b3':
                         fs.write(installed/name, 'extra ' + name)
                         fs.write(base/name, 'wrapper ' + name, 0o755)
                         for p in (installed/name, base/name):
@@ -318,12 +323,12 @@ class HybridTests(unittest.TestCase):
                 self.assertTrue(all(p.read_bytes() == raw and p.stat().st_mode & 0o777 == 0o755 for p, raw in extra.items()))
                 self.assertEqual(bootstrap.upgrade_node(bundle, node, apply=True, hybrid=hybrid), 'upgraded')
                 self.assertEqual(bootstrap.upgrade_node(bundle, node, apply=True), 'already-current')
+                self.assertEqual((root/'policy.json').read_bytes(), before[root/'policy.json'])
                 if hybrid:
                     self.assertEqual(json.loads((root/'fresh-release.json').read_bytes())['hybrid'], receipt['hybrid'])
-                    self.assertEqual((root/'policy.json').read_bytes(), before[root/'policy.json'])
                     pins = json.loads((root/'vendor-manifest.json').read_bytes())
                     self.assertEqual(len(pins), len(manifest) + 2 * len(extra))
-                    if version == 'v130b6':
+                    if version != 'v130b3':
                         self.assertEqual(pins, manifest)
                         self.assertTrue(all(fs.digest(Path(path).read_bytes()) == h for path, h in pins.items()))
                     for p, raw in extra.items():

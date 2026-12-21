@@ -18,7 +18,7 @@ COMMAND_PINS = {
 }
 MENU_COMMANDS = 'ceklim user-ssh delexp check-xray cek-xray m-ftr m-bot reset m-bkp'.split()
 MENU_PINS = {
-    b'3.3.3': 'efd25b092e4d2aa0f5a03b74f45060f6519ae0eec276d19dcf27dea7cc213130',
+    b'3.3.3': 'fce16c62d98fa144e1fa987abd0e650ae12d774907a66e581d2fbc928f57cca3',
     b'3.3.5': 'ef9706025750f89815d7ba324b55eb4e7f58fe339ec48f8ebe5a20b35d292901',
 }
 CRON_PIN = '6fb8c9448372e5f249762626f08b0e8b5f126a8d9cde333815c175f80ebbcf60'
