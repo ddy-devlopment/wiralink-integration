@@ -174,6 +174,7 @@ def seal_account_pair(payload, recipient, filesystem=Path('/')):
                 if k.startswith('integration/account-') and k.endswith('.json')}
     managed = validate(load_json(files['integration/'+FILENAME]), accounts)['managed']
     paths = {'etc/xray/.lock.db', 'etc/xray/config.json'}
+    optional_usage = {}
     for eid in managed:
         account = load_json(accounts[eid])
         protocol, name = account['protocol'], account['username']
@@ -181,24 +182,37 @@ def seal_account_pair(payload, recipient, filesystem=Path('/')):
         if account['access'] in ('active', 'resume'):
             paths.add(f'etc/kyt/limit/{protocol}/ip/{name}')
             if protocol != 'ssh':
-                paths.update((f'etc/{protocol}/{name}', f'etc/limit/{protocol}/{name}'))
+                limit, usage = f'etc/{protocol}/{name}', f'etc/limit/{protocol}/{name}'
+                paths.update((limit, usage))
+                if account.get('quotaPeriodId') is None and f'integration/quota-{eid}.json' not in files:
+                    optional_usage[usage] = limit
 
     def vendor(path):
         file = filesystem/path
         fd = open_directory(file.parent)
         try:
             return read_file(fd, file.name)
+        except FileNotFoundError:
+            if path not in optional_usage:
+                raise
+            return None
         finally:
             os.close(fd)
 
     total = payload['totalBytes']
     for path in sorted(paths):
         data = vendor(path)
+        if data is None:
+            continue
         total += len(data)
         if total > MAX_TOTAL_BYTES or len(files) >= MAX_ENTRIES:
             raise ValueError('BACKUP_SIZE_INVALID')
         files['vendor/'+path] = data
-    if any(vendor(path) != files['vendor/'+path] for path in paths):
+    # Newbie may omit the usage counter for an unlimited account. Preserve absence.
+    for usage, limit in optional_usage.items():
+        if 'vendor/'+usage not in files and files['vendor/'+limit].strip() != b'0':
+            raise ValueError('BACKUP_USAGE_REQUIRED')
+    if any(vendor(path) != files.get('vendor/'+path) for path in paths):
         raise ValueError('BACKUP_SOURCE_CHANGED')
     identity = {k:payload[k] for k in ('nodeId','host','machineId','installationId','createdAt')}
     identity.update(backupSetId=str(uuid.uuid4()), purpose='wiralink-account-pair-v1')

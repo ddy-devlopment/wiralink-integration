@@ -242,6 +242,11 @@ class HybridTests(unittest.TestCase):
             with self.subTest(hybrid=hybrid):
                 self.check_archive_upgrade('v131', hybrid)
 
+    def test_patch_from_public_132_preserves_mode_and_wrappers(self):
+        for hybrid in (False, True):
+            with self.subTest(hybrid=hybrid):
+                self.check_archive_upgrade('v132', hybrid)
+
     def check_archive_upgrade(self, version, hybrid):
         import hybrid_install as installer
         archives = list((PROJECT / 'dist' / version).glob('*.tar.gz'))
