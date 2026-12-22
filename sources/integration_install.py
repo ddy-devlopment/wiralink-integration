@@ -49,7 +49,7 @@ def preflight(bundle, digest, settings):
     profile.cron_candidate(cron['raw'])
     release.require(release.maintenance.listed_cron() == release.maintenance.cron_body(cron['raw']), 'CRON_CHANGED')
     release.require(not subprocess.check_output(['atq'], timeout=15).strip(), 'PENDING_JOBS')
-    ProxyChange().prepare()
+    ProxyChange().prepare(settings.get('aopPublicChain'))
     TargetFiles(Path('/'), settings['panelSshPublicKey']).prepare()
     counts = {}
     if hybrid:

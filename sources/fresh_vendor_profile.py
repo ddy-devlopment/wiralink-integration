@@ -85,9 +85,13 @@ def validate_config(raw, hybrid=False):
 
 
 def settings(value):
-    require(isinstance(value, dict) and set(value) - {'hybrid'} == {'host', 'nodeId', 'backupRecipient', 'panelSshPublicKey'}
+    require(isinstance(value, dict) and set(value) - {'hybrid', 'aopPublicChain'} == {'host', 'nodeId', 'backupRecipient', 'panelSshPublicKey'}
             and type(value.get('hybrid', False)) is bool,
             'SETTINGS_FIELDS_INVALID')
+    if 'aopPublicChain' in value:
+        chain = value['aopPublicChain']
+        require(isinstance(chain, str) and len(chain) <= 16384 and re.fullmatch(
+            r'(?:-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n){2}', chain), 'AOP_PUBLIC_REQUIRED')
     require(str(ipaddress.IPv4Address(value['host'])) == value['host']
             and ipaddress.IPv4Address(value['host']).is_global, 'HOST_INVALID')
     require(str(uuid.UUID(value['nodeId'])) == value['nodeId'], 'NODE_ID_INVALID')

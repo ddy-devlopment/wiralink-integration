@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 import bridge
+import xray_proxy_source as proxy
 from managed_expiry_inventory import MAX_ACCOUNTS
 from restriction_state import active_reasons, may_unlock, terminal
 from vendor_guard import verify_vendor_manifest
@@ -30,7 +31,7 @@ def instant(value):
     return result
 
 
-def observations(text, usernames, now, zone):
+def observations(text, usernames, now, zone, since=None):
     """Exact identity matching, IPv4/IPv6 normalization and bounded freshness."""
     peers = {name: {} for name in usernames}
     uncertain = set()
@@ -44,7 +45,7 @@ def observations(text, usernames, now, zone):
         if age < -5:
             uncertain.add(username)
             continue
-        if not 0 <= age <= WINDOW_SECONDS:
+        if not 0 <= age <= WINDOW_SECONDS or (since and sampled <= since):
             continue
         endpoint = endpoint.removeprefix('tcp:').removeprefix('udp:')
         try:
@@ -55,7 +56,8 @@ def observations(text, usernames, now, zone):
             address = ipaddress.ip_address(host.strip('[]'))
             if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
                 address = address.ipv4_mapped
-            if not address.is_global:
+            if (not address.is_global or address.is_multicast or
+                    (since and any(address in net for net in proxy.EDGES))):
                 uncertain.add(username)  # Proxy/local sources never count as a customer IP.
                 continue
             key = str(address)
@@ -106,12 +108,8 @@ def scan(now=None):
         bridge.require(policy.get('xrayLimiterCoverage') == 'accepted-source-window-v1')
         bridge.require(not (bridge.STATE / 'circuit-breaker.json').exists())
         verify_vendor_manifest(Path(policy['vendorManifest']))
-        attribution = policy.get('xrayLimiterProxyPins')
-        bridge.require(isinstance(attribution, dict) and set(attribution) == {
-            '/etc/haproxy/haproxy.cfg', '/etc/nginx/conf.d/xray.conf'})
-        for filename, digest in attribution.items():
-            bridge.require(isinstance(digest, str) and re.fullmatch(r'[a-f0-9]{64}', digest)
-                           and hashlib.sha256(Path(filename).read_bytes()).hexdigest() == digest)
+        proxy.verify_pins(policy)
+        since = instant(policy['xrayAopSince']) if 'xrayAopSince' in policy else None
         accounts = enrolled(policy, bridge.STATE)
         if not accounts:
             return dict(status='success', checked=0, changed=[], errors=[])
@@ -132,7 +130,7 @@ def scan(now=None):
         offset = policy.get('xrayLimiterLogUtcOffsetMinutes')
         bridge.require(type(offset) is int and -720 <= offset <= 840)
         peers, uncertain = observations(text, {a['username'] for _, _, a in accounts}, now,
-                                        dt.timezone(dt.timedelta(minutes=offset)))
+                                        dt.timezone(dt.timedelta(minutes=offset)), since)
         changed, errors = [], []
         for identity, path, account in accounts:
             restriction_path = path.with_name('restriction-' + path.name)
@@ -176,6 +174,8 @@ def scan(now=None):
                 bridge.save(evidence_path, {'notBefore': baseline.isoformat()})
                 continue
             first = instant(evidence['firstExceededAt']) if evidence.get('firstExceededAt') else None
+            if since and first and first <= since:
+                first = None
             fresh = {ip: stamp for ip, stamp in samples.items() if first and stamp > first}
             if first and 30 <= (now - first).total_seconds() <= WINDOW_SECONDS and len(fresh) > limit:
                 bridge.require('suspend' in policy.get('allowedActions', []))

@@ -1,5 +1,6 @@
 """Public distribution allowlist and embedded-data scan (no runtime data inputs)."""
 import ast
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -37,8 +38,13 @@ def scan(root=ROOT):
         for kind, pattern in PATTERNS.items():
             if re.search(pattern, raw):
                 problems.append([str(rel), kind])
-        # Only the two fixed public telemetry destinations are shipped in the bridge.
-        for literal in re.findall(rb'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])', raw):
+        # Pin the complete reviewed set of network bases (Cloudflare + special use).
+        addresses = sorted(set(re.findall(rb'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])', raw)))
+        if rel.as_posix() == 'sources/xray_proxy_source.py':
+            if hashlib.sha256(b'\n'.join(addresses)).hexdigest() != '95cb872e968ff9e9cc9091ad9856336831d9ca7d2442b5a53408fb67b1812bd5':
+                problems.append([str(rel), 'unreviewed-proxy-networks'])
+            addresses = []
+        for literal in addresses:
             if rel.as_posix() in ('sources/bridge.py', 'tools/audit.py') and literal in (b'1.1.1.1', b'8.8.8.8'):
                 continue
             if literal not in (b'127.0.0.1', b'0.0.0.0', b'255.255.255.255'):

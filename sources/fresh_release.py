@@ -297,7 +297,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
         if fresh:
             from fresh_install_support import ProxyChange, TargetFiles
             proxy = ProxyChange(filesystem)
-            proxy.prepare()
+            proxy.prepare(installation.get('aopPublicChain'))
             target_files = TargetFiles(filesystem, installation['panelSshPublicKey'])
             target_files.prepare()
             # Retain an encrypted baseline before changing any vendor/config file.
@@ -424,7 +424,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
             if fresh:
                 proxy.apply(backup, journal, lambda: write(journal_path, journal))
                 target_files.apply(backup, journal, lambda: write(journal_path, journal))
-                policy['xrayLimiterProxyPins'] = proxy.pins()
+                proxy.publish_policy(policy)
                 write(root / 'installation.json', {'version': 1, 'profile': policy['installationProfile'],
                     'nodeId': policy['nodeId'], 'installationId': policy['installationId'],
                     'machineId': policy['machineId'], 'host': host, 'sourceManifestSha256': digest(read(root / 'source-manifest.json')),

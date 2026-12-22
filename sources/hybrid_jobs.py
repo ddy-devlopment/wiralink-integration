@@ -15,6 +15,7 @@ from quota_stats import epoch, _payload
 from ssh_access import shadow_hash
 from ssh_sessions import observe_session_report
 import xray_limiter
+import xray_proxy_source as proxy
 
 
 def collect(policy, *, before_restart=False):
@@ -96,16 +97,15 @@ def sources(policy, names, ssh, now):
     if ssh:
         result = observe_session_report(names, with_pids=True)
         return {n: len(result['sessions'][n]) for n in names if not any(e['username'] == n for e in result['errors'])}
-    pins = policy['xrayLimiterProxyPins']
-    check(set(pins) == {'/etc/haproxy/haproxy.cfg', '/etc/nginx/conf.d/xray.conf'} and
-          all(fs.digest(Path(p).read_bytes()) == h for p, h in pins.items()), 'PROXY_CHANGED')
+    proxy.verify_pins(policy)
     log = xray_limiter.LOG
     check(log.is_file() and not log.is_symlink(), 'LOG_INVALID')
     with log.open('rb') as stream:
         size = stream.seek(0, 2)
         stream.seek(max(0, size - xray_limiter.MAX_LOG_BYTES))
         text = b'\n'.join(stream.read().splitlines()[-150:]).decode()
-    peers, uncertain = xray_limiter.observations(text, names, now, vendor.WIB)
+    since = xray_limiter.instant(policy['xrayAopSince']) if 'xrayAopSince' in policy else None
+    peers, uncertain = xray_limiter.observations(text, names, now, vendor.WIB, since)
     # Keep the vendor's mobile IPv4 /16 grouping; only count attributed hits.
     return {n: len({'.'.join(ip.split('.')[:2]) if ':' not in ip else ip for ip in peers[n]})
             for n in names - uncertain}
@@ -125,7 +125,10 @@ def limit(policy, rows, locked, now, ssh):
                 vendor.change('unlock', name, row, True, now, automatic=True)
             continue
         if name in counts and counts[name] > cap:
-            age = now.timestamp() - timing.get('warning', 0)
+            warning = timing.get('warning', 0)
+            if not ssh and 'xrayAopSince' in policy and warning <= xray_limiter.instant(policy['xrayAopSince']).timestamp():
+                warning = 0
+            age = now.timestamp() - warning
             if 10 <= age <= 150:
                 vendor.change('lock', name, row, False, now, automatic=True)
             elif age > 150:

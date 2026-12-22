@@ -1,13 +1,17 @@
 """Small proxy publication bracket used by fresh_release's existing rollback."""
 from contextlib import contextmanager
+import datetime as dt
+import grp
 import os
 from pathlib import Path
 import shutil
 import stat
 import subprocess
+import time
 
 import fresh_release as release
 import fresh_vendor_profile as profile
+import xray_proxy_source as proxy
 
 
 def _ext_flags(path, directory=False):
@@ -53,7 +57,9 @@ def _mutable_target(path, expected_file_flags=None):
 class ProxyChange:
     def __init__(self, filesystem=Path('/')):
         self.fs = Path(filesystem)
-        self.paths = ('/etc/haproxy/haproxy.cfg', '/etc/nginx/conf.d/xray.conf')
+        self.paths = proxy.PROXIES
+        self.socket = self.at(proxy.SOCKET)
+        self.new_socket = False
         self.before, self.after, self.metadata = {}, {}, {}
         self.changed = []
         self.reload_attempted = False
@@ -65,7 +71,11 @@ class ProxyChange:
         result = subprocess.run(args, capture_output=True, timeout=45)
         release.require(result.returncode == 0, 'PROXY_COMMAND_FAILED')
 
-    def prepare(self):
+    def prepare(self, chain=None, *, installed=None, originals=None):
+        if installed is not None:
+            proxy.verify_pins(installed, self.fs)
+            if 'xrayAopSince' in installed:
+                self.paths += (proxy.CA, proxy.CERT_LIST)
         for name in self.paths:
             path = self.at(name)
             # Reviewed nginx vendor files can be group writable. Their parents
@@ -76,10 +86,38 @@ class ProxyChange:
                             and not info.st_mode & 0o002 and not os.listxattr(path), 'PROXY_METADATA_UNSUPPORTED')
             self.before[name] = path.read_bytes()
             self.metadata[name] = (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
-        values = profile.proxy_candidate(*(self.before[n] for n in self.paths))
-        self.after = dict(zip(self.paths, values))
+        if installed is None:
+            values = profile.proxy_candidate(*(self.before[n] for n in self.paths))
+        else:
+            values = profile.proxy_candidate(*(release.read(originals / f'proxy-{i}') for i in range(2)))
+            if 'xrayAopSince' not in installed:
+                release.require(tuple(self.before.values()) == values, 'PROXY_BASELINE_CHANGED')
+        self.after = dict(zip(proxy.PROXIES, values))
+        if chain is not None:
+            self.after = proxy.cloudflare(*values, chain)
+            for name in self.after.keys() - self.before.keys():
+                release.require(not os.path.lexists(self.at(name)), 'AOP_TARGET_EXISTS')
+                self.metadata[name] = (0o600, 0, 0)
+            release.protected(self.socket.parent.parent, directory=True)
+            self.gid = grp.getgrnam('haproxy').gr_gid
+            if proxy.CA in self.before:
+                self.check_socket()
+            else:
+                release.require(not os.path.lexists(self.socket.parent), 'AOP_DIRECTORY_EXISTS')
         for name in ('nginx', 'haproxy', 'xray'):
             self.command(['systemctl', 'is-active', '--quiet', name])
+
+    def check_socket(self):
+        directory = release.protected(self.socket.parent, directory=True)
+        info = self.socket.lstat()
+        release.require(directory.st_gid == self.gid and stat.S_IMODE(directory.st_mode) == 0o710 and
+                        stat.S_ISSOCK(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o002, 'AOP_SOCKET_INVALID')
+
+    def publish_policy(self, policy):
+        policy['xrayLimiterProxyPins'] = self.pins()
+        if proxy.CA in self.after:
+            policy['xrayAopSince'] = dt.datetime.now(dt.timezone.utc).isoformat()
+        proxy.verify_pins(policy, self.fs)
 
     def write(self, name, raw):
         path = self.at(name)
@@ -88,11 +126,24 @@ class ProxyChange:
         release.require(uid == gid == 0, 'PROXY_OWNER_UNSUPPORTED')
         release.write(path, raw, mode)
 
-    def reload(self):
+    def reload(self, restoring=False):
         self.command(['nginx', '-t'])
         self.command(['haproxy', '-c', '-f', '/etc/haproxy/haproxy.cfg'])
-        for service in ('nginx', 'haproxy'):
+        for service in (('haproxy', 'nginx') if restoring else ('nginx', 'haproxy')):
+            if proxy.CA in self.after:
+                pid_file = self.at('/run/' + service + '.pid')
+                def workers():
+                    pid = int(pid_file.read_text())
+                    return set(Path(f'/proc/{pid}/task/{pid}/children').read_text().split())
+                previous = workers()
             self.command(['systemctl', 'reload', service])
+            if proxy.CA in self.after:
+                deadline = time.monotonic() + 10
+                while not workers() - previous:
+                    release.require(time.monotonic() < deadline, 'PROXY_RELOAD_UNCONFIRMED')
+                    time.sleep(0.1)
+                if service == 'nginx' and (not restoring or proxy.CA in self.before):
+                    self.check_socket()
         for service in ('nginx', 'haproxy', 'xray'):
             self.command(['systemctl', 'is-active', '--quiet', service])
 
@@ -100,10 +151,18 @@ class ProxyChange:
         for index, name in enumerate(self.paths):
             release.require(self.at(name).read_bytes() == self.before[name], 'PROXY_CHANGED')
             release.write(backup / ('proxy-' + str(index)), self.before[name])
+            release.require(release.read(backup / ('proxy-' + str(index))) == self.before[name], 'PROXY_BACKUP_CHANGED')
         journal['proxy'] = {'phase': 'intent', 'before': {n: profile.sha(r) for n, r in self.before.items()},
                             'after': self.pins(), 'metadata': self.metadata}
         persist()
-        for name in self.paths:
+        if proxy.CA in self.after and proxy.CA not in self.before:
+            self.socket.parent.mkdir(mode=0o700)
+            self.new_socket = True
+            os.chown(self.socket.parent, 0, self.gid)
+            self.socket.parent.chmod(0o710)
+        for name in reversed(self.after):
+            if name not in self.before:
+                release.require(not os.path.lexists(self.at(name)), 'AOP_TARGET_EXISTS')
             self.changed.append(name)
             self.write(name, self.after[name])
         self.command(['nginx', '-t'])
@@ -122,13 +181,24 @@ class ProxyChange:
         errors = []
         for name in reversed(self.changed):
             try:
-                release.require(self.at(name).read_bytes() in (self.before[name], self.after[name]), 'PROXY_ROLLBACK_CONFLICT')
-                self.write(name, self.before[name])
+                path = self.at(name)
+                if name in self.before:
+                    release.require(path.read_bytes() in (self.before[name], self.after[name]), 'PROXY_ROLLBACK_CONFLICT')
+                    self.write(name, self.before[name])
+                elif os.path.lexists(path):
+                    release.require(release.read(path) == self.after[name], 'PROXY_ROLLBACK_CONFLICT')
+                    release.remove(path)
             except BaseException:
                 errors.append(name)
         if not errors and self.reload_attempted:
-            self.reload()
+            self.reload(restoring=True)
         release.require(not errors, 'PROXY_ROLLBACK_UNCONFIRMED')
+        if self.new_socket:
+            if os.path.lexists(self.socket):
+                self.check_socket()
+                self.socket.unlink(missing_ok=True)
+            self.socket.parent.rmdir()
+        release.require(all(self.at(n).read_bytes() == b for n, b in self.before.items()), 'PROXY_ROLLBACK_UNCONFIRMED')
 
 
 class TargetFiles:

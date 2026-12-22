@@ -363,6 +363,8 @@ def configure(root, args=None, *, settings_path=None, detector=None):
     from fresh_vendor_profile import settings as validate
     if getattr(args, 'hybrid', False):
         value['hybrid'] = True
+    if getattr(args, 'aop_public', None):
+        value['aopPublicChain'] = aop_input(args.aop_public)
     value = validate(value)
     with settings.open('x', encoding='utf-8') as out:
         json.dump(value, out)
@@ -501,7 +503,12 @@ def repeat_result(stage):
         pass
     return unknown
 
-def upgrade_node(bundle_root, node_id, apply=False, hybrid=False):
+def aop_input(path):
+    from fresh_release import read
+    return read(Path(path).absolute()).decode('ascii').replace('\r\n', '\n')
+
+
+def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=None):
     """Upgrade pinned installations in place, preserving an existing Hybrid setup."""
     require(node_id and str(uuid.UUID(node_id)) == node_id, 'EXPECTED_NODE_ID_REQUIRED')
     # bundle() already checked every byte against the descriptor embedded in install.sh.
@@ -521,10 +528,11 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False):
     v130_digest = '1ec39f7edce3e126470daccc6eb6964a48cf9641d9551ae8c1da2b1ba46f94ce'
     v131_digest = '4fc7b21b8a5c6f14025e09a8409ca8ef20daf6e9c9446986b044a7350268d7b5'
     v132_digest = 'a50e270129303918555ba16c3f3e100b64e1647722d5fe498daa1ee6b8c0a8c9'
+    v133_digest = 'd6d501b929dd6ab5c3ff95a4052636d447a682b2767e533a0adb672451e6fa91'
     def load(path):
         return json.loads(fs.read(path), object_pairs_hook=fs.unique)
 
-    require(RELEASE['tag'] == 'v1.3.3', 'UPGRADE_TARGET_UNSUPPORTED')
+    require(RELEASE['tag'] == 'v1.3.4', 'UPGRADE_TARGET_UNSUPPORTED')
     manifest = load(bundle_root / 'manifest.json')
     target = {k[8:]: v['sha256'] for k, v in manifest['files'].items() if k.startswith('sources/')}
     fs.native_preflight(sources)
@@ -568,12 +576,22 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False):
             require(receipt.get('hybrid', {}).get('phase') == 'installed' and receipt.get('sources') == current,
                     'ACTIVATION_RECEIPT_REQUIRED')
             verify(receipt['vendor'])
-        if current == target and (not hybrid or installed_hybrid):
+        proxy = None
+        if aop_public is not None:
+            from fresh_install_support import ProxyChange
+            proxy = ProxyChange()
+            proxy.prepare(aop_input(aop_public), installed=policy, originals=root / 'release-originals')
+            if proxy.pins() == policy['xrayLimiterProxyPins']:
+                proxy = None
+        elif 'xrayAopSince' in policy:
+            from xray_proxy_source import verify_pins
+            verify_pins(policy)
+        if current == target and (not hybrid or installed_hybrid) and proxy is None:
             return 'already-current'
         if installed_hybrid:
-            require(sha(raw) in (hybrid_b3_digest, hybrid_b6_digest, v130_digest, v131_digest, v132_digest), 'UPGRADE_SOURCE_UNSUPPORTED')
+            require(current == target or sha(raw) in (hybrid_b3_digest, hybrid_b6_digest, v130_digest, v131_digest, v132_digest, v133_digest), 'UPGRADE_SOURCE_UNSUPPORTED')
         else:
-            require((sha(raw) in (old_digest, v130_digest, v131_digest, v132_digest) or current == target) and 'hybrid' not in policy, 'UPGRADE_SOURCE_UNSUPPORTED')
+            require((sha(raw) in (old_digest, v130_digest, v131_digest, v132_digest, v133_digest) or current == target) and 'hybrid' not in policy, 'UPGRADE_SOURCE_UNSUPPORTED')
         changed = {n for n in target if target[n] != current.get(n)}
         added = changed - set(current)
         before = {n: fs.read(root / n) for n in sorted(changed - added)}
@@ -600,22 +618,33 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False):
             after['vendor-manifest.json'] = json.dumps(receipt['vendor'], sort_keys=True).encode()
             if not installed_hybrid:
                 receipt['hybrid'] = {'phase': 'installed', 'vendorAccounts': counts}
-                after['policy.json'] = json.dumps(dict(policy, hybrid=True), sort_keys=True).encode()
-        after['fresh-release.json'] = json.dumps(dict(receipt, sources=target), sort_keys=True).encode()
+                policy['hybrid'] = True
         new_raw = json.dumps(target, sort_keys=True).encode()
         after['source-manifest.json'] = new_raw
         after['installation.json'] = json.dumps(dict(installation, sourceManifestSha256=sha(new_raw)), sort_keys=True).encode()
         # A crash leaves the normal writer fence in place. Never clear a pre-existing fence.
-        fs.write(backup / 'upgrade.json', {'added': sorted(added), 'hybrid': installed_hybrid or change is not None})
-        fs.write(fence, {'reason': 'UPGRADING_NODE_130'})
+        journal = {'added': sorted(added), 'hybrid': installed_hybrid or change is not None}
+        def persist():
+            fs.write(backup / 'upgrade.json', journal)
+        persist()
+        fs.write(fence, {'reason': 'UPGRADING_NODE_134'})
         try:
             if change:
                 change.apply()
+            if proxy:
+                proxy.apply(backup, journal, persist)
+                proxy.publish_policy(policy)
+                receipt['proxy'] = journal['proxy']
+            if proxy or (change and not installed_hybrid):
+                after['policy.json'] = json.dumps(policy, sort_keys=True).encode()
+            after['fresh-release.json'] = json.dumps(dict(receipt, sources=target), sort_keys=True).encode()
             for name, data in after.items():
                 fs.write(root / name, data)
             require(all(fs.read(root / n) == data for n, data in after.items()), 'UPGRADE_READBACK_FAILED')
             verify_vendor_manifest(root / 'vendor-manifest.json')
         except BaseException:
+            if proxy:
+                proxy.rollback()
             for name, data in before.items():
                 fs.write(root / name, data)
             for name in added:
@@ -642,8 +671,10 @@ def main():
     parser.add_argument('--panel-ssh-key', default=os.environ.get('WIRALINK_PANEL_SSH_KEY', ''))
     parser.add_argument('--ensure-deps', action='store_true')
     parser.add_argument('--hybrid', action='store_true', help='Aktifkan menu lokal dan pemisahan akun vendor.')
+    parser.add_argument('--aop-public', type=Path, help='Berkas publik 3-vps-public.pem untuk WS Cloudflare 443.')
     parser.add_argument('--json', action='store_true', help='Cetak JSON untuk otomasi atau pendaftaran node.')
     args = parser.parse_args()
+    require(args.aop_public is None or args.action in ('configure', 'quickstart', 'upgrade', 'check-upgrade'), 'AOP_OPTION_INVALID')
     human = sys.stdout.isatty() and not args.json
     require(sys.platform == 'linux' and os.geteuid() == 0, 'LINUX_ROOT_REQUIRED')
     require((3, 10) <= sys.version_info[:2] < (3, 13), 'PYTHON_310_TO_312_REQUIRED')
@@ -663,7 +694,7 @@ def main():
     root = bundle(RELEASE)
     if args.action in ('check-upgrade', 'upgrade'):
         require('--node-id' in sys.argv[2:], 'EXPECTED_NODE_ID_REQUIRED')
-        status = upgrade_node(root, args.node_id, apply=args.action == 'upgrade', hybrid=args.hybrid)
+        status = upgrade_node(root, args.node_id, apply=args.action == 'upgrade', hybrid=args.hybrid, aop_public=args.aop_public)
         print(json.dumps({'status': status, 'target': RELEASE['tag'], 'readyForSales': False}))
         return 0
     if args.action == 'configure':
