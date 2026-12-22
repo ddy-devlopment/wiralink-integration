@@ -79,6 +79,12 @@ def summary(payload):
     if isinstance(code, str) and code in HINTS:
         print(HINTS[code])
     if status == 'activated':
+        registration = payload.get('nodeRegistration') or {}
+        if registration.get('nodeId'):
+            print('Node ID:', registration['nodeId'])
+        if registration.get('sshHostKeyFingerprint'):
+            print('Fingerprint SSH server (ED25519):', registration['sshHostKeyFingerprint'])
+            print('Cocokkan dengan “Kenali Server” di panel.')
         print('Akun dan koneksi VPN: tidak diuji oleh installer.')
     if payload.get('readyForSales') is False:
         print('Penjualan diatur terpisah di Admin Web.')
@@ -508,7 +514,7 @@ def aop_input(path):
     return read(Path(path).absolute()).decode('ascii').replace('\r\n', '\n')
 
 
-def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=None):
+def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=None, no_xray_ip_lock=False):
     """Upgrade pinned installations in place, preserving an existing Hybrid setup."""
     require(node_id and str(uuid.UUID(node_id)) == node_id, 'EXPECTED_NODE_ID_REQUIRED')
     # bundle() already checked every byte against the descriptor embedded in install.sh.
@@ -529,10 +535,13 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
     v131_digest = '4fc7b21b8a5c6f14025e09a8409ca8ef20daf6e9c9446986b044a7350268d7b5'
     v132_digest = 'a50e270129303918555ba16c3f3e100b64e1647722d5fe498daa1ee6b8c0a8c9'
     v133_digest = 'd6d501b929dd6ab5c3ff95a4052636d447a682b2767e533a0adb672451e6fa91'
+    v134_digest = 'd071880daa9b1787f9040044283e5ed4891b33b98a4b81b3c345fca469ddf278'
+    v135_digest = '101eb1866181c2502676926cdcdbbba876557772ed4722b037df1de2112db749'
+    patch_digests = (v130_digest, v131_digest, v132_digest, v133_digest, v134_digest, v135_digest)
     def load(path):
         return json.loads(fs.read(path), object_pairs_hook=fs.unique)
 
-    require(RELEASE['tag'] == 'v1.3.4', 'UPGRADE_TARGET_UNSUPPORTED')
+    require(RELEASE['tag'] == 'v1.3.6', 'UPGRADE_TARGET_UNSUPPORTED')
     manifest = load(bundle_root / 'manifest.json')
     target = {k[8:]: v['sha256'] for k, v in manifest['files'].items() if k.startswith('sources/')}
     fs.native_preflight(sources)
@@ -586,12 +595,14 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
         elif 'xrayAopSince' in policy:
             from xray_proxy_source import verify_pins
             verify_pins(policy)
-        if current == target and (not hybrid or installed_hybrid) and proxy is None:
+        require(not no_xray_ip_lock or installed_hybrid or hybrid, 'HYBRID_REQUIRED')
+        disable_lock = no_xray_ip_lock and policy.get('xrayIpAutoLock') is not False
+        if current == target and (not hybrid or installed_hybrid) and proxy is None and not disable_lock:
             return 'already-current'
         if installed_hybrid:
-            require(current == target or sha(raw) in (hybrid_b3_digest, hybrid_b6_digest, v130_digest, v131_digest, v132_digest, v133_digest), 'UPGRADE_SOURCE_UNSUPPORTED')
+            require(current == target or sha(raw) in (hybrid_b3_digest, hybrid_b6_digest, *patch_digests), 'UPGRADE_SOURCE_UNSUPPORTED')
         else:
-            require((sha(raw) in (old_digest, v130_digest, v131_digest, v132_digest, v133_digest) or current == target) and 'hybrid' not in policy, 'UPGRADE_SOURCE_UNSUPPORTED')
+            require((sha(raw) in (old_digest, *patch_digests) or current == target) and 'hybrid' not in policy, 'UPGRADE_SOURCE_UNSUPPORTED')
         changed = {n for n in target if target[n] != current.get(n)}
         added = changed - set(current)
         before = {n: fs.read(root / n) for n in sorted(changed - added)}
@@ -627,7 +638,7 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
         def persist():
             fs.write(backup / 'upgrade.json', journal)
         persist()
-        fs.write(fence, {'reason': 'UPGRADING_NODE_134'})
+        fs.write(fence, {'reason': 'UPGRADING_NODE_136'})
         try:
             if change:
                 change.apply()
@@ -635,7 +646,9 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
                 proxy.apply(backup, journal, persist)
                 proxy.publish_policy(policy)
                 receipt['proxy'] = journal['proxy']
-            if proxy or (change and not installed_hybrid):
+            if disable_lock:
+                policy['xrayIpAutoLock'] = False
+            if disable_lock or proxy or (change and not installed_hybrid):
                 after['policy.json'] = json.dumps(policy, sort_keys=True).encode()
             after['fresh-release.json'] = json.dumps(dict(receipt, sources=target), sort_keys=True).encode()
             for name, data in after.items():
@@ -670,10 +683,12 @@ def main():
     parser.add_argument('--backup-recipient', default=os.environ.get('WIRALINK_BACKUP_RECIPIENT', ''))
     parser.add_argument('--panel-ssh-key', default=os.environ.get('WIRALINK_PANEL_SSH_KEY', ''))
     parser.add_argument('--ensure-deps', action='store_true')
-    parser.add_argument('--hybrid', action='store_true', help='Aktifkan menu lokal dan pemisahan akun vendor.')
+    parser.add_argument('--hybrid', action='store_true', help='Pisahkan akun vendor dan panel. Instalasi Hybrid baru tanpa auto-lock IP Xray.')
+    parser.add_argument('--no-xray-ip-lock', action='store_true', help='Hybrid: hentikan auto-lock IP Xray pada node ini.')
     parser.add_argument('--aop-public', type=Path, help='Berkas publik 3-vps-public.pem untuk WS Cloudflare 443.')
     parser.add_argument('--json', action='store_true', help='Cetak JSON untuk otomasi atau pendaftaran node.')
     args = parser.parse_args()
+    require(not args.no_xray_ip_lock or args.action in ('check-upgrade', 'upgrade'), 'IP_LOCK_OPTION_INVALID')
     require(args.aop_public is None or args.action in ('configure', 'quickstart', 'upgrade', 'check-upgrade'), 'AOP_OPTION_INVALID')
     human = sys.stdout.isatty() and not args.json
     require(sys.platform == 'linux' and os.geteuid() == 0, 'LINUX_ROOT_REQUIRED')
@@ -694,7 +709,8 @@ def main():
     root = bundle(RELEASE)
     if args.action in ('check-upgrade', 'upgrade'):
         require('--node-id' in sys.argv[2:], 'EXPECTED_NODE_ID_REQUIRED')
-        status = upgrade_node(root, args.node_id, apply=args.action == 'upgrade', hybrid=args.hybrid, aop_public=args.aop_public)
+        status = upgrade_node(root, args.node_id, apply=args.action == 'upgrade', hybrid=args.hybrid,
+                              aop_public=args.aop_public, no_xray_ip_lock=args.no_xray_ip_lock)
         print(json.dumps({'status': status, 'target': RELEASE['tag'], 'readyForSales': False}))
         return 0
     if args.action == 'configure':

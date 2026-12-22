@@ -117,7 +117,8 @@ def scan(now=None):
         for receipt in bridge.STATE.glob('command-xray-limiter-*.json'):
             bridge.require(json.loads(receipt.read_text()).get('status') == 'succeeded')
         text, log_ok = '', False
-        if LOG.is_file() and not LOG.is_symlink():
+        enforce = policy.get('xrayIpAutoLock') is not False
+        if enforce and LOG.is_file() and not LOG.is_symlink():
             with LOG.open('rb') as stream:
                 size = stream.seek(0, 2)
                 stream.seek(max(0, size - MAX_LOG_BYTES))
@@ -152,6 +153,8 @@ def scan(now=None):
                     bridge.save(evidence_path, {'notBefore': now.isoformat()})
                     changed.append(dict(entitlementId=identity, action='resume'))
                 continue
+            if not enforce:
+                continue  # Existing timed locks can still resume above.
             bridge.require(not active_reasons(restriction) and account.get('access') in ('active', 'resume'))
             limit_path = LIMITS / account['protocol'] / 'ip' / account['username']
             bridge.require(limit_path.is_file() and not limit_path.is_symlink())

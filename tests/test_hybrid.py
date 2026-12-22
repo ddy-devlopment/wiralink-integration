@@ -252,7 +252,13 @@ class HybridTests(unittest.TestCase):
             with self.subTest(hybrid=hybrid):
                 self.check_archive_upgrade('v133', hybrid)
 
-    def check_archive_upgrade(self, version, hybrid):
+    def test_patch_from_public_134_with_ip_auto_lock_disabled(self):
+        self.check_archive_upgrade('v134', True, disable=True)
+
+    def test_patch_from_local_135_preserves_disabled_auto_lock(self):
+        self.check_archive_upgrade('v135', True)
+
+    def check_archive_upgrade(self, version, hybrid, disable=False):
         import hybrid_install as installer
         archives = list((PROJECT / 'dist' / version).glob('*.tar.gz'))
         if not archives:
@@ -281,7 +287,11 @@ class HybridTests(unittest.TestCase):
             fs.write(base/'machine', machine)
             fs.write(root/'source-manifest.json', old)
             fs.write(root/'installation.json', dict(identity, sourceManifestSha256=fs.digest((root/'source-manifest.json').read_bytes())))
-            fs.write(root/'policy.json', dict(identity, **({'hybrid': True} if hybrid else {}), installationProfile='fresh-vendor-v1', mutations=True,
+            if version == 'v135':
+                identity_policy = dict(identity, xrayIpAutoLock=False)
+            else:
+                identity_policy = identity
+            fs.write(root/'policy.json', dict(identity_policy, **({'hybrid': True} if hybrid else {}), installationProfile='fresh-vendor-v1', mutations=True,
                      managedExpiryEnabled=True, quotaCollectorExclusive=True, managedExpiryUnmanagedMode='retain',
                      allowedActions=['create','renew','suspend','resume','unlock_ip'], vendorManifest=str(root/'vendor-manifest.json')))
             manifest = {str(base/'machine'): fs.digest(machine.encode())}
@@ -333,12 +343,15 @@ class HybridTests(unittest.TestCase):
                         bootstrap.upgrade_node(bundle, node, apply=True, hybrid=True)
                 self.assertEqual(bootstrap.upgrade_node(bundle, node), 'upgrade-available')
                 with patch.object(fs, 'write', side_effect=interrupted), self.assertRaises(OSError):
-                    bootstrap.upgrade_node(bundle, node, apply=True)
+                    bootstrap.upgrade_node(bundle, node, apply=True, no_xray_ip_lock=disable)
                 self.assertEqual({p: p.read_bytes() for p in root.rglob('*') if p.is_file()}, before)
                 self.assertTrue(all(p.read_bytes() == raw and p.stat().st_mode & 0o777 == 0o755 for p, raw in extra.items()))
-                self.assertEqual(bootstrap.upgrade_node(bundle, node, apply=True, hybrid=hybrid), 'upgraded')
-                self.assertEqual(bootstrap.upgrade_node(bundle, node, apply=True), 'already-current')
-                self.assertEqual((root/'policy.json').read_bytes(), before[root/'policy.json'])
+                self.assertEqual(bootstrap.upgrade_node(bundle, node, apply=True, hybrid=hybrid, no_xray_ip_lock=disable), 'upgraded')
+                self.assertEqual(bootstrap.upgrade_node(bundle, node, apply=True, no_xray_ip_lock=disable), 'already-current')
+                expected = json.loads(before[root/'policy.json'])
+                if disable:
+                    expected['xrayIpAutoLock'] = False
+                self.assertEqual(json.loads((root/'policy.json').read_bytes()), expected)
                 if hybrid:
                     self.assertEqual(json.loads((root/'fresh-release.json').read_bytes())['hybrid'], receipt['hybrid'])
                     pins = json.loads((root/'vendor-manifest.json').read_bytes())
@@ -400,7 +413,7 @@ class HybridTests(unittest.TestCase):
             jobs.limit({}, rows, {'local'}, now + dt.timedelta(hours=1), False)
             change.assert_not_called()
             vendor.set_timer('local', rows['local'], {'unlock': now.timestamp()})
-            jobs.limit({}, rows, {'local'}, now, False)
+            jobs.limit({'xrayIpAutoLock': False}, rows, {'local'}, now, False)
             change.assert_called_once_with('unlock', 'local', rows['local'], True, now, automatic=True)
             rows['local'] = ('vmess', '2027-01-01', str(uuid.uuid4()))
             with self.assertRaisesRegex(ValueError, 'TIMER_CHANGED'):

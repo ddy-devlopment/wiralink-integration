@@ -78,12 +78,38 @@ class CloudflareTests(unittest.TestCase):
                         change.assert_not_called()
                         self.assertEqual(limiter.scan(second)['changed'], [])  # only previous hits
                         limiter.LOG.write_text(traffic(now, cap+1)+traffic(second, cap+1))
+                        disabled = dict(policy, xrayIpAutoLock=False)
+                        (root/'policy').write_text(json.dumps(disabled))
+                        self.assertEqual(limiter.scan(second)['changed'], [])
+                        transition.assert_not_called()
+                        jobs.limit(disabled, rows, set(), second, False)
+                        change.assert_not_called()
+                        (root/'policy').write_text(json.dumps(policy))
                         self.assertEqual(limiter.scan(second)['changed'][0]['action'], 'suspend')
                         jobs.limit(policy, rows, set(), second, False)
                         self.assertEqual(change.call_args.args[0], 'lock')
                         lock = restriction_state.restrict(None, 'ip_limit', second, now+dt.timedelta(days=2))
                         lock['phase'] = 'confirmed'
                         (root/'restriction-account-e.json').write_text(json.dumps(lock))
+                        (root/'policy').write_text(json.dumps(disabled))
                         self.assertFalse(limiter.scan(second+dt.timedelta(seconds=1199))['changed'])
                         self.assertEqual(limiter.scan(second+dt.timedelta(seconds=1200))['changed'][0]['action'], 'resume')
                         self.assertEqual(transition.call_count, 2)
+
+    def test_xray_switch_preserves_ssh_and_quota_enforcement(self):
+        policy = {'xrayIpAutoLock': False}
+        now = dt.datetime.now(dt.timezone.utc)
+        rows = {'sample': ('ssh', '2030-01-01', 'test')}
+        with (patch.object(jobs, 'number', return_value=1),
+              patch.object(jobs, 'sources', return_value={'sample': 2}),
+              patch.object(jobs.vendor, 'timer', return_value={'warning': now.timestamp()-60}),
+              patch.object(jobs.vendor, 'change') as change):
+            jobs.limit(policy, rows, set(), now, True)
+            self.assertEqual(change.call_args.args[0], 'lock')
+        rows['sample'] = ('vmess', '2030-01-01', 'test')
+        with (patch.object(jobs.bridge, '_LOCK_FD', None), patch.object(jobs.vendor, 'runtime', return_value=policy),
+              patch.object(jobs.vendor, 'config_rows', return_value=(rows, set(), set())),
+              patch.object(jobs, 'collect'), patch.object(jobs, 'number', side_effect=[100, 101, 100]),
+              patch.object(jobs.vendor, 'change') as change):
+            jobs.run('/usr/bin/cron_quota', 1)
+            self.assertEqual(change.call_args.args[0], 'lock')

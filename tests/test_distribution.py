@@ -180,6 +180,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(expected_key, host_ed_pub)
 
         args = types.SimpleNamespace(
+            hybrid=True,
             host='',
             node_id='',
             backup_recipient=x_pub,
@@ -235,6 +236,15 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(out['nodeRegistration']['machineId'], '9' * 32)
             self.assertEqual(out['nodeRegistration']['sshHostKeyFingerprint'], expected_fp)
             self.assertEqual(out['nodeRegistration']['sshHostPublicKey'], host_ed_pub)
+            settings = json.loads(sp.read_bytes())
+            self.assertTrue(settings['hybrid'])
+            self.assertNotIn('aopPublicChain', settings)
+            with mock.patch.object(sys, 'stdout', io.StringIO()) as terminal:
+                bootstrap.summary(out)
+            self.assertIn('Node ID: ' + settings['nodeId'], terminal.getvalue())
+            self.assertIn('Fingerprint SSH server (ED25519): ' + expected_fp, terminal.getvalue())
+            self.assertNotIn(host_ed_pub, terminal.getvalue())
+            self.assertNotIn(out['nodeRegistration']['machineId'], terminal.getvalue())
 
     def test_target_files_preserves_immutable_and_append_only_flags(self):
         import fresh_install_support as support

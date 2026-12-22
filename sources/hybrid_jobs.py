@@ -113,7 +113,8 @@ def sources(policy, names, ssh, now):
 
 def limit(policy, rows, locked, now, ssh):
     limits = {n: number(paths(r[0], n)[1]) for n, r in rows.items() if (r[0] == 'ssh') == ssh}
-    watching = {n for n in limits if limits[n] > 0 and n not in locked}
+    enforce = ssh or policy.get('xrayIpAutoLock') is not False
+    watching = {n for n in limits if limits[n] > 0 and n not in locked} if enforce else set()
     counts = sources(policy, watching, ssh, now) if watching else {}
     for name, cap in limits.items():
         row = rows[name]

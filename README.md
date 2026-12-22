@@ -4,27 +4,30 @@ Installer integrasi panel untuk **VPS dengan vendor VPN yang kompatibel**, koson
 Repo ini terpisah dari aplikasi panel/PPOB. Paket hanya berisi source integrasi,
 enam engine vendor yang dipin hash, dan template pengaturan.
 
-**v1.3.3 · Backup akun unlimited.** Ekspor berpasangan mengizinkan berkas pemakaian Xray yang tidak ada hanya bila limit vendor nol, tanpa periode kuota dan tanpa ledger kuota. Berkas yang ada tetap disalin utuh. Akun berkuota tetap wajib memiliki data pemakaian.
+**v1.3.6 · Instalasi Hybrid baru:** auto-lock IP VMess, VLESS dan Trojan nonaktif untuk akun panel dan vendor. Nilai limit IP tetap tersimpan. Limit SSH, masa aktif, kuota sesuai paket dan lock manual tetap berlaku. Tidak perlu sertifikat AOP. Upgrade biasa mempertahankan kebijakan node lama.
 
 Nama dasar pesanan SSH, VMess, VLESS dan Trojan boleh dipakai berulang. Bila nama akhir sudah terpakai, hanya pengacakan tiga angka bawaan Newbie yang diulang sebelum akun ditulis. Format nama dan menu manual tetap sama.
 
 Installer mengenali skrip menu asli Newbie 3.3.3 dan 3.3.5 yang cocok dengan hash terverifikasi. Gunakan Node ID yang sama di panel dan installer agar backup cocok. Penjualan diaktifkan terpisah di Admin Web.
 
-## v1.3.4 — IP WebSocket melalui Cloudflare (opsional)
+## Instalasi Hybrid baru
 
-**Upgrade saja belum mengaktifkan koreksi.** Tanpa `--aop-public`, jalur lama tetap berlaku dan IP edge bisa memicu salah kunci. Gunakan mode ini hanya bila seluruh profil Cloudflare Xray memakai WebSocket TLS 443 pada `/vmess`, `/vless`, `/trojan` atau `/trojan-ws`. Koneksi Xray dari edge tanpa autentikasi yang cocok atau melalui transport lain akan ditolak. Direct tetap memakai IP koneksi. Batas menghitung IP publik, bukan perangkat.
+Pasang vendor kompatibel terlebih dahulu. Jika ada akun lama, verifikasi backup vendor dan koneksinya sebelum memasang Hybrid. Jalankan sebagai `root` di VPS VPN. Untuk node yang sudah memakai Integration, gunakan [pembaruan](#pembaruan).
 
-1. Di laptop tepercaya dengan Python dan `cryptography`, dari source rilis, ganti `node.example.com` dan kedua contoh Host/SNI dengan nama lengkap VPS. Buat satu folder baru **per VPS**:
+```bash
+(
+  set -eu
+  cd /root
+  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.6
+  curl -fsSL --proto '=https' "$url/install.sh" -o wiralink-install.sh
+  curl -fsSL --proto '=https' "$url/SHA256SUMS" | awk '$2=="install.sh" {print $1 "  wiralink-install.sh"}' | sha256sum --check -
+  bash /root/wiralink-install.sh quickstart --ensure-deps --hybrid
+)
+```
 
-   ```sh
-   python sources/aop_certificate.py CF-node node.example.com satu.node.example.com dua.node.example.com
-   ```
+Konfirmasi IPv4, kosongkan Node ID untuk membuatnya otomatis atau masukkan ID dari panel. Siapkan dua **kunci publik**: backup X25519 (base64) dan akses SSH panel terbatas (ssh-ed25519). Untuk otomasi gunakan `--backup-recipient` dan `--panel-ssh-key`. Jika IPv4 global lebih dari satu, tentukan `--host`. Kunci privat tidak diperlukan di VPS VPN.
 
-2. Pada zona Cloudflare yang memakai pola Custom Hostnames ini, pertahankan domain utama dan wildcard **DNS Only**, **Fallback Origin** tersendiri **Proxied / Active**. Pastikan setiap Custom Hostname dan sertifikat edge **Active**. Pertahankan SSL Full yang sudah berfungsi. Full (strict) memerlukan sertifikat origin yang cocok untuk semua nama. WebSockets aktif, Pseudo IPv4 bukan Overwrite Headers, tanpa Worker atau aturan yang mengubah IP pengunjung.
-3. **SSL/TLS → Origin Server → Authenticated Origin Pulls → Per-hostname**: unggah `1-cloudflare.crt` dan `2-cloudflare.key` satu kali. Kaitkan sertifikat yang sama ke setiap nama lengkap pada langkah 1. Pastikan semua aktif. Jangan gunakan sakelar seluruh zona. Kunci privat hanya untuk Cloudflare, jangan kirim ke VPS, Git atau chat. [Dokumentasi Cloudflare](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/per-hostname/).
-4. Salin **hanya** `3-vps-public.pem` ke `/root/3-vps-public.pem` milik root. Pada pemasangan baru tambahkan `--aop-public /root/3-vps-public.pem` ke `quickstart` atau `configure`. Pada node terpasang, ikuti prosedur pembaruan di bawah dengan opsi itu pada **setiap** `check-upgrade` dan `upgrade`, termasuk bila versi sudah v1.3.4. Installer memvalidasi domain dan sertifikat, mencadangkan konfigurasi, lalu me-reload Nginx dan HAProxy. Hentikan jika ada error.
-5. Uji akun sendiri: direct dan masing-masing hostname lewat Cloudflare harus tersambung; gunakan satu IP publik selama dua siklus pemeriksaan. Pastikan tidak ada peringatan, lalu uji batas dengan IP publik kedua. Buka kembali akun uji melalui panel atau menu pemilik akun. Bila koneksi ditolak, cek asosiasi AOP, SNI = Host, port, path dan masa berlaku. Jangan mengizinkan header IP bebas.
-6. Catat pengingat 30 dan 14 hari sebelum tanggal kedaluwarsa yang dicetak (365 hari). Untuk rotasi atau perubahan nama, buat folder baru, siapkan sertifikat baru lalu jadwalkan pergantian asosiasi dan pembaruan VPS bersama. Selama keduanya belum cocok koneksi baru bisa gagal. Simpan pasangan lama sampai uji berhasil. Sertifikat edge dikelola terpisah.
+Sesudah `activated`, cocokkan **Node ID** dan **fingerprint SSH server ED25519** dengan **Kenali Server** di panel. Fingerprint berasal dari kunci host VPS, bukan kunci login panel atau owner. Periksa dari sesi tepercaya dengan `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`. Untuk melihat kembali identitas, jalankan `bash /root/wiralink-install.sh status` atau `status --json` untuk otomasi. Uji koneksi dan backup sebelum mengaktifkan penjualan.
 
 ## Pilih mode per node
 
@@ -33,49 +36,32 @@ Installer mengenali skrip menu asli Newbie 3.3.3 dan 3.3.5 yang cocok dengan has
 - **Panel** hanya mengelola akun WiraLink. Akun manual dan lama tetap lokal. Sisa slot penjualan mengikuti kapasitas panel; sisakan ruang untuk pengguna manual saat mengatur kapasitas. Respons `health` juga memuat pemakaian CPU, RAM, disk `/` dan conntrack seluruh VPS bila tersedia, tanpa daftar pengguna.
 - **Vendor**: gunakan `menu` → 1 SSH atau 2 Xray, bahkan saat panel offline. Nomor pilihan, pertanyaan, hasil dan navigasi kembali menggunakan skrip asli Newbie. Buat, perpanjang, lihat daftar, kunci/buka, atur IP/kuota, trial dan hapus berdasarkan nama lengkap. Lisensi dan OTP vendor tetap berlaku. Pilihan 9 membuka Backup & Restore. Backup memakai tujuan pengiriman milik vendor. Simpan backup dan kunci secara privat.
 - **Administrasi**: cek login dan konfigurasi tidak me-restart Xray. Clear Logs mempertahankan `auth.log` dan `xray/access.log` untuk limiter. Restart Service mencatat trafik sebelum me-restart layanan VPN, termasuk instance OpenVPN aktif. SSH admin, cron, firewall dan UDP Custom dibiarkan berjalan. Setiap start UDP Custom pada Newbie 3.3.5 di lab menambah aturan INPUT dan menulis ulang NAT.
-- Adapter lokal memakai pengunci bersama. Expiry mengikuti tanggal provider (Xray WIB, SSH UTC); trial diperiksa setiap menit. Kuota vendor menghitung downlink, penggunaan dipertahankan saat terkunci. Batas IP Xray menggunakan log terbaru dan kelompok IPv4 /16; SSH memakai sesi langsung yang dapat diatribusikan. Dua pengamatan berlebih memicu kunci 15 menit; kunci manual tidak dibuka oleh timer. Perubahan konfigurasi Xray dapat memutus koneksi sementara.
+- Adapter lokal memakai pengunci bersama. Expiry mengikuti tanggal provider (Xray WIB, SSH UTC); trial diperiksa setiap menit. Kuota vendor menghitung downlink, penggunaan dipertahankan saat terkunci. SSH memakai sesi langsung yang dapat diatribusikan. Timer lock IP lama tetap berjalan; kunci manual tidak dibuka oleh timer. Perubahan konfigurasi Xray dapat memutus koneksi sementara.
 - Integrasi menyimpan menu asli dalam `vendor-originals`, menghentikan dan menonaktifkan SellVPN serta mengisolasi direktori API lama. Restore penuh, updater dan penulis alternatif yang bertabrakan tidak tersedia lewat menu Hybrid. Jangan jalankan salinan skrip asli atau menimpa wrapper saat ada transaksi.
 - Sebelum migrasi, simpan dan uji **backup vendor tiap VPS**. Pulihkan data VPN yang diperlukan dan uji koneksi lama **sebelum** memasang Hybrid. Jangan salin akun admin/sistem, cron, API, bridge atau state panel dari server lain. Xray harus cocok di keempat transport. Tanpa file IP, limiter vendor melewati akun tersebut. Konflik identitas, format atau versi yang tidak dikenali menghentikan pemasangan.
 - SSH hanya dapat dikelola bila DB dan OS cocok. Baris historis yang sudah kedaluwarsa tanpa akun OS tidak diaktifkan kembali. Login dengan ciri SSH vendor yang ketat namun tanpa DB atau dengan password DB usang dihitung sebagai `sshRetained`: nama dicadangkan, hash dan tanggal OS dipertahankan. Expiry OS tetap berlaku; menu, hapus otomatis dan limiter Hybrid tidak mengubah akun ini. Periksa terpisah bila perlu. Salinan `menu.1` yang identik diamankan agar login vendor tidak menimpa menu Hybrid; OTP tetap milik vendor.
 - Backup WiraLink melindungi state managed. Salinan konfigurasi bersama dapat memuat data vendor, tetapi tidak menjamin pemulihan akun manual, timer atau akun OS. Jangan restore seluruh file bersama di atas node aktif.
 
-## Pembaruan dari v1.2.0 atau v1.3.0–v1.3.3 (termasuk node yang sudah berisi akun)
+## Pembaruan
 
-Gunakan instalasi asli yang berhasil dan sesuai identitas panel.
+Gunakan instalasi asli v1.2.0 atau v1.3.0–v1.3.5 yang berhasil dan sesuai identitas panel.
 Untuk node Hybrid kandidat `v130b3` dan `v130b6`, installer memeriksa manifest sumber, bukti aktivasi dan file vendor. `v130b3` mendapat sembilan perintah tambahan untuk menu asli; `v130b6` sudah memilikinya. Mode Hybrid dan salinan asli tetap dipertahankan.
 Pastikan Maintenance aktif, worker VPN/observasi mati, tidak ada pekerjaan tertunda,
-dan backup sudah diverifikasi. Unduh `install.sh` v1.3.4 sebagai `/root/wiralink-134.sh`,
+dan backup sudah diverifikasi. Unduh `install.sh` v1.3.6 sebagai `/root/wiralink-136.sh`,
 cocokkan SHA-256 dengan catatan rilis. Gunakan Node ID dari instalasi di VPS ini.
 
 ```bash
-bash /root/wiralink-134.sh check-upgrade --node-id UUID_NODE --hybrid --json
+bash /root/wiralink-136.sh check-upgrade --node-id UUID_NODE --json
 ```
 
-Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-134.sh upgrade --node-id UUID_NODE --hybrid --json`.
+Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-136.sh upgrade --node-id UUID_NODE --json`.
+Untuk mematikan auto-lock IP Xray pada Hybrid lama, tambahkan `--no-xray-ip-lock` pada kedua perintah. Jika sudah mati, tidak perlu opsi tambahan. Tambahkan `--hybrid` pada keduanya hanya bila ingin mengubah mode ke Hybrid.
 Installer menyimpan salinan file yang diganti ke direktori privat `before-v130-*` dalam folder staging. Data akun, periode kuota, riwayat dan mesin vendor tetap dipertahankan. Jika ada modifikasi lokal, periksa perbedaannya terlebih dahulu.
 Periksa lagi dengan `check-upgrade`: hasil harus `already-current`. Cek koneksi dan backup
 melalui panel. Status aktivasi awal bukan bukti versi upgrade. Jika ada kesalahan atau SSH terputus,
 periksa dahulu; jangan hapus pengunci, timpa file, atau ulangi `quickstart`.
 
-## Instalasi baru
-
-Jalankan sebagai `root` di VPS VPN dengan vendor kompatibel. Ganti dua isian **kunci publik**. Cocokkan SHA-256 installer dengan catatan rilis.
-
-```bash
-(
-  set -eu
-  cd /root
-  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.4
-  curl -fsSL --proto '=https' "$url/install.sh" -o wiralink-install.sh
-  curl -fsSL --proto '=https' "$url/SHA256SUMS" | awk '$2=="install.sh" {print $1 "  wiralink-install.sh"}' | sha256sum --check -
-  bash /root/wiralink-install.sh quickstart --ensure-deps --hybrid \
-    --backup-recipient 'BASE64_X25519_PUBLIC_KEY' \
-    --panel-ssh-key 'ssh-ed25519 PANEL_PUBLIC_KEY'
-)
-```
-
-Untuk memeriksa pemasangan, jalankan `bash /root/wiralink-install.sh status --json`.
-`quickstart` tidak memasang ulang node yang sudah terdaftar.
+## Pemeriksaan dan pemasangan bertahap
 
 | Kondisi VPS | Hasil `quickstart` |
 |---|---|
@@ -88,13 +74,10 @@ Pada tiga kondisi terakhir, hasil langsung tampil tanpa perintah tambahan. Kode 
 berarti percobaan pemasangan baru dilewati. Hasil berasal dari catatan aktivasi lokal;
 koneksi panel dan login VPN pelanggan tetap perlu diuji terpisah.
 
-- Kedua *public key* bersifat tetap dan dapat dipakai ulang di semua VPS baru.
-  **Private key backup tetap off-node; private key SSH panel tetap di host panel.**
-- Jika VPS memiliki lebih dari satu IPv4 global, tambahkan `--host <IPV4_VPS>`.
-- Mode interaktif/bertahap tetap didukung penuh:
+Untuk memisahkan pemeriksaan dari aktivasi pada VPS baru, gunakan urutan ini sebagai pengganti `quickstart`:
 
 ```sh
-bash /root/wiralink-install.sh configure --hybrid
+bash /root/wiralink-install.sh configure --ensure-deps --hybrid
 bash /root/wiralink-install.sh preflight
 bash /root/wiralink-install.sh install
 bash /root/wiralink-install.sh status
@@ -118,6 +101,10 @@ status awal sebelum pemeriksaan dan aktivasi penjualan oleh pemilik. Untuk regis
 gunakan `status --json`. Jika `quickstart` menemukan instalasi sebelumnya, ia langsung
 membaca hasil aktivasi lokal dan mencetak satu kalimat, termasuk lewat SSH tanpa TTY.
 Tidak ada pemasangan ulang. Gunakan `quickstart --json` untuk format mesin.
+
+## Opsi lanjutan: Cloudflare AOP
+
+AOP terpisah dari auto-lock IP. Tanpa `--aop-public`, upgrade mempertahankan konfigurasi proxy sebelumnya. Untuk instalasi yang sengaja memakai [AOP per hostname](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/per-hostname/), gunakan hanya rantai publik `--aop-public /root/3-vps-public.pem` saat `configure`/`quickstart` atau pada kedua tahap pembaruan. Kunci privat tetap di luar VPS. Perubahan sertifikat memuat ulang proxy; pastikan asosiasi hostname, SNI dan sertifikat cocok, kemudian uji direct dan WebSocket TLS 443 melalui setiap hostname. Ketidakcocokan dapat menolak koneksi.
 
 ## Prasyarat dan cakupan
 
