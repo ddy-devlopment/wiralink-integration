@@ -112,10 +112,55 @@ def initialize_create(plan, account, account_path, save, sample, fresh_sample=No
     save(projection, ledger['usedBytes'])
 
 
-def prepare_renewal(request, account, account_path):
+def prepare_switch(request, account, account_path, policy_path):
+    from quota_writer import read_limit
+    from quota_stats import sample_new_account
+    switch = request['quotaSwitch']
+    require(request.get('action') == 'renew' and request.get('resetUsage') is True
+            and request['protocol'] in ('vmess', 'vless', 'trojan') and isinstance(switch, dict)
+            and set(switch) == {'fromDays', 'fromGiB'} and account_path.is_file()
+            and json.loads(account_path.read_text()) == account)
+    old, limit = switch['fromDays'], switch['fromGiB']
+    days, threshold = request['purchasedDays'], request['quotaRefreshDays']
+    require(type(days) is int and 1 <= days <= 365 and type(threshold) is int and 1 <= threshold <= 2147483647
+            and type(limit) is int and 0 <= limit <= 8388607 and read_limit(account) == limit * 2**30)
+    policy = json.loads(policy_path.read_text())
+    enrolled = policy['quotaEntitlements']
+    eid, name = request['entitlementId'], account['username']
+    require(policy.get('quotaCollectorExclusive') is True and policy.get('managedExpiryEnabled') is True
+            and isinstance(enrolled, dict) and request['username'] == name and account['protocol'] == request['protocol'])
+    finite = request['quotaGiB'] != 0
+    if finite:
+        require('quotaAllowanceGiB' in request and threshold != old)
+        progress = purchased_progress(request, days, threshold)
+    else:
+        require(old is not None and 'quotaAllowanceGiB' not in request)
+        progress = None
+    plan = dict(reset=True, progress=progress, threshold=threshold if finite else None,
+                policyPath=policy_path, policy=policy, entitlementId=eid)
+    if old is None:
+        require(limit == 0 and eid not in enrolled and name not in enrolled.values() and len(enrolled) < MAX_ACCOUNTS
+                and 'quotaProgressDaysBefore' not in request
+                and not any(k in account for k in ('quotaPeriodId', 'quotaRefreshDays', 'quotaProgressDays')))
+        # A first metered period, never recovery of a lost ledger. Use the full
+        # verified stats query so pre-purchase traffic becomes a baseline only.
+        require(not (account_path.parent / ('quota-' + eid + '.json')).exists())
+        plan['baseline'] = sample_new_account(name, account)
+    else:
+        before = request.get('quotaProgressDaysBefore')
+        require(type(old) is int and type(before) is int and 0 <= before < old and limit > 0
+                and enrolled.get(eid) == name and account.get('quotaRefreshDays') == old
+                and account.get('quotaProgressDays') == before, 'QUOTA_PROGRESS_MISMATCH')
+    return plan
+
+
+def prepare_renewal(request, account, account_path, policy_path=None):
     """Read/validate everything before remote expiry or access changes."""
     reset = request.get('resetUsage', False)
     require(type(reset) is bool, 'QUOTA_RESET_INVALID')
+    if 'quotaSwitch' in request:
+        plan = prepare_switch(request, account, account_path, policy_path)
+        return bind_plan(request, account, account_path, plan)
     fields = ('purchasedDays', 'quotaRefreshDays', 'quotaProgressDaysBefore')
     aware = 'quotaAllowanceGiB' in request or any(key in request for key in fields)
     require(not reset or aware, 'QUOTA_THRESHOLD_REQUIRED')
@@ -137,25 +182,31 @@ def prepare_renewal(request, account, account_path):
             'threshold': threshold, 'reset': reset}
     if request['protocol'] == 'ssh':
         return plan
+    return bind_plan(request, account, account_path, plan)
+
+
+def bind_plan(request, account, account_path, plan):
     entitlement = request.get('entitlementId')
     command = request.get('commandId')
     require(isinstance(entitlement, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', entitlement)
             and account_path.name == 'account-' + entitlement + '.json')
     require(isinstance(command, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', command))
     period = account.get('quotaPeriodId')
-    require(isinstance(period, str) and bool(period))
     ledger_path = account_path.parent / ('quota-' + entitlement + '.json')
-    try:
-        ledger = json.loads(ledger_path.read_text())
-        binding = identity(entitlement, account)
-        validate_checkpoint(ledger, identity=binding, period_id=period)
-        require(ledger['status'] == 'confirmed')
-    except (OSError, ValueError, TypeError, KeyError):
-        raise ValueError('QUOTA_RECONCILIATION_REQUIRED') from None
+    binding = identity(entitlement, account)
+    ledger = None
+    if 'baseline' not in plan:
+        require(isinstance(period, str) and bool(period))
+        try:
+            ledger = json.loads(ledger_path.read_text())
+            validate_checkpoint(ledger, identity=binding, period_id=period)
+            require(ledger['status'] == 'confirmed')
+        except (OSError, ValueError, TypeError, KeyError):
+            raise ValueError('QUOTA_RECONCILIATION_REQUIRED') from None
     plan.update(ledgerPath=ledger_path, ledger=ledger, periodId=period, identity=binding,
                 commandId=command, requestHash=hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest())
-    if reset:
-        plan['nextPeriodId'] = 'period-' + hashlib.sha256((binding + ':' + command).encode()).hexdigest()
+    if plan['reset']:
+        plan['nextPeriodId'] = 'period-' + hashlib.sha256((binding + ':' + command).encode()).hexdigest() if plan['threshold'] else None
         plan['intentPath'] = account_path.parent / ('quota-reset-' + command + '.json')
         # Even same-command replay is disallowed until the bridge receipt is
         # confirmed. A completed bridge receipt returns without entering here.
@@ -167,29 +218,54 @@ def commit_reset(plan, account, account_path, save):
     """Publish a reset once, retaining the complete old checkpoint as history."""
     if plan['reset']:
         ledger_path = plan['ledgerPath']
-        require(json.loads(ledger_path.read_text()) == plan['ledger'])
+        if 'policy' in plan:
+            require(json.loads(plan['policyPath'].read_text()) == plan['policy'])
+        require(not ledger_path.exists() if 'baseline' in plan else json.loads(ledger_path.read_text()) == plan['ledger'])
         require(not plan['intentPath'].exists(), 'QUOTA_RESET_RECONCILIATION_REQUIRED')
         intent = {'version': 1, 'status': 'applying', 'commandId': plan['commandId'],
                   'requestHash': plan['requestHash'], 'identity': plan['identity'],
                   'previousPeriodId': plan['periodId'], 'periodId': plan['nextPeriodId']}
         save(plan['intentPath'], intent)
-        history = account_path.parent / 'quota-history'
-        history.mkdir(mode=0o700, parents=True, exist_ok=True)
-        archive = history / (hashlib.sha256((plan['identity'] + ':' + plan['periodId']).encode()).hexdigest() + '.json')
-        require(not archive.exists(), 'QUOTA_PERIOD_ALREADY_CLOSED')
-        save(archive, {'checkpoint': plan['ledger'], 'closedBy': plan['commandId'],
-                       'nextPeriodId': plan['nextPeriodId']})
-        updated = copy.deepcopy(plan['ledger'])
-        # Baselines describe counters already charged to the preceding period.
-        updated.update(periodId=plan['nextPeriodId'], usedBytes=0,
-                       periodBaselineBytes=updated['uplink'] + updated['downlink'],
-                       resetCommandId=plan['commandId'])
-        validate_checkpoint(updated, identity=plan['identity'], period_id=plan['nextPeriodId'])
-        save(ledger_path, updated)
+        archive = None
+        if 'baseline' in plan:
+            from quota_accounting import apply_sample
+            sample = plan['baseline']
+            updated = apply_sample(None, sample['epoch'], sample['uplink'], sample['downlink'],
+                                   'renew-' + plan['commandId'], identity=plan['identity'], period_id=plan['nextPeriodId'],
+                                   checkpoint_at=dt.datetime.now(dt.timezone.utc).isoformat())
+            if sample.get('idleBootstrap'):
+                updated['idleBootstrap'] = dict(epoch=sample['epoch'], commandId=plan['commandId'])
+        else:
+            history = account_path.parent / 'quota-history'
+            history.mkdir(mode=0o700, parents=True, exist_ok=True)
+            archive = history / (hashlib.sha256((plan['identity'] + ':' + plan['periodId']).encode()).hexdigest() + '.json')
+            require(not archive.exists(), 'QUOTA_PERIOD_ALREADY_CLOSED')
+            save(archive, {'checkpoint': plan['ledger'], 'closedBy': plan['commandId'],
+                           'nextPeriodId': plan['nextPeriodId']})
+            updated = copy.deepcopy(plan['ledger'])
+        if plan['nextPeriodId'] is None:
+            ledger_path.unlink()
+            for key in ('quotaPeriodId', 'quotaProgressDays', 'quotaRefreshDays'):
+                account.pop(key)
+        else:
+            updated.update(periodId=plan['nextPeriodId'], usedBytes=0,
+                           periodBaselineBytes=updated['uplink'] + updated['downlink'],
+                           resetCommandId=plan['commandId'])
+            validate_checkpoint(updated, identity=plan['identity'], period_id=plan['nextPeriodId'])
+            save(ledger_path, updated)
+            account['quotaPeriodId'] = plan['nextPeriodId']
         projection = Path('/etc/limit') / account['protocol'] / account['username']
         projection.parent.mkdir(parents=True, exist_ok=True)
         # Numeric JSON is also the legacy decimal-text projection, durably saved.
         save(projection, 0)
-        account['quotaPeriodId'] = plan['nextPeriodId']
-        save(plan['intentPath'], dict(intent, status='confirmed', history=archive.name))
-    account.update(quotaProgressDays=plan['progress'], quotaRefreshDays=plan['threshold'])
+        if 'policy' in plan:
+            policy = copy.deepcopy(plan['policy'])
+            if plan['threshold'] is None:
+                del policy['quotaEntitlements'][plan['entitlementId']]
+            else:
+                policy['quotaEntitlements'][plan['entitlementId']] = account['username']
+            if policy != plan['policy']:
+                save(plan['policyPath'], policy)
+        save(plan['intentPath'], dict(intent, status='confirmed', history=archive.name if archive else None))
+    if plan['threshold'] is not None:
+        account.update(quotaProgressDays=plan['progress'], quotaRefreshDays=plan['threshold'])

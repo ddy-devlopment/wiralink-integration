@@ -669,7 +669,7 @@ def preflight(request, account_path):
     if account.get('access') == 'suspend' and not active_reasons(current):
         raise ValueError('RESTRICTION_UNCONFIRMED')
     from quota_reset import prepare_renewal
-    quota_plan = prepare_renewal(request, account, account_path)
+    quota_plan = prepare_renewal(request, account, account_path, POLICY)
     if request.get('resetUsage') is True:
         target_restriction = clear_reasons(target_restriction, ['quota'])
     held = bool(active_reasons(target_restriction))
@@ -679,7 +679,7 @@ def preflight(request, account_path):
     ip, quota = request['ipLimit'], request['quotaGiB']
     require(type(ip) is int and 0 <= ip <= 2147483647 and type(quota) is int and 0 <= quota <= 8388607)
     require(protocol != 'ssh' or quota == 0)
-    if protocol != 'ssh' and quota > 0:
+    if protocol != 'ssh' and quota > 0 and 'baseline' not in (quota_plan or {}):
         if quota_plan is None:
             require(observed(protocol, username)['present'])
             require(account['expiry'] > dt.datetime.now(WIB).date().isoformat())
@@ -1010,7 +1010,7 @@ def execute_account(request, account_path, target_restriction=None, *, used_suff
         if account.get('access') == 'suspend' and not active_reasons(restriction):
             raise ValueError('RESTRICTION_UNCONFIRMED')
         from quota_reset import prepare_renewal, commit_reset
-        quota_plan = prepare_renewal(request, account, account_path)
+        quota_plan = prepare_renewal(request, account, account_path, POLICY)
         if request.get('resetUsage') is True:
             target_restriction = clear_reasons(target_restriction, ['quota'])
         held = bool(active_reasons(target_restriction))
@@ -1020,7 +1020,7 @@ def execute_account(request, account_path, target_restriction=None, *, used_suff
         ip, quota = request['ipLimit'], request['quotaGiB']
         require(type(ip) is int and 0 <= ip <= 2147483647 and type(quota) is int and 0 <= quota <= 8388607)
         require(protocol != 'ssh' or quota == 0)
-        if protocol != 'ssh' and quota > 0:
+        if protocol != 'ssh' and quota > 0 and 'baseline' not in (quota_plan or {}):
             # Suspended/expired identities may renew only from a bound durable
             # checkpoint; legacy active accounts retain their strict counter gate.
             if quota_plan is None:
@@ -1115,6 +1115,7 @@ def execute_account(request, account_path, target_restriction=None, *, used_suff
         return {'status': 'success', 'verified': True, 'providerExpiryDate': expiry,
                 'snapshot': account, 'restrictions': sorted(active_reasons(target_restriction)),
                 'quotaReset': bool(request.get('resetUsage')), 'quotaPeriodId': account.get('quotaPeriodId'),
+                'quotaSwitch': 'quotaSwitch' in request,
                 'quotaProgressDays': account.get('quotaProgressDays'),
                 'response': {'status': 'success', 'data': data}}
 
@@ -1293,7 +1294,7 @@ def main():
         require(backup['identity']['nodeId'] == request['nodeId'])
         return backup
     if request.get('action') == 'capabilities':
-        return {'status': 'success', 'version': 1, 'absoluteExpiry': True, 'activationValidity': True, 'quotaPolicyVersion': 2, 'exactUserDelete': True, 'receiptLookup': True, 'credentialStdin': True, 'observation': True, 'recoverySnapshot': True, 'automaticCleanup': False}
+        return {'status': 'success', 'version': 1, 'absoluteExpiry': True, 'activationValidity': True, 'quotaPolicyVersion': 2, 'quotaSwitch': True, 'exactUserDelete': True, 'receiptLookup': True, 'credentialStdin': True, 'observation': True, 'recoverySnapshot': True, 'automaticCleanup': False}
     if request.get('action') == 'dispatchPolicy':
         # Read-only readiness evidence; never include credentials or account state.
         with mutation_lock():
@@ -1456,6 +1457,8 @@ def main():
             verify_vendor_manifest(Path(policy['vendorManifest']))
         from managed_expiry_enrollment import check_mutation, create as enrolled_create
         managed = check_mutation(policy, STATE, _LOCK_FD, request)
+        if 'quotaSwitch' in request:
+            require(managed and request['action'] == 'renew')
         if managed and request['action'] == 'create':
             return enrolled_create(
                 policy, STATE, _LOCK_FD, request,

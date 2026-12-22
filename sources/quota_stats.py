@@ -90,7 +90,7 @@ def sample(username, *, idle_epoch=None):
 
 
 def sample_new_account(username, account, config=Path('/etc/xray/config.json')):
-    """Only the verified vacant-namespace create coordinator may call this.
+    """Verified first enrollment or re-proof of a confirmed idle bootstrap only.
 
     Verify both direction policies for every saved client level; otherwise absent
     counters could mean accounting is disabled rather than an idle new identity.
