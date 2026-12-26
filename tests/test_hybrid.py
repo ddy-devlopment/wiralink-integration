@@ -258,6 +258,9 @@ class HybridTests(unittest.TestCase):
     def test_patch_from_local_135_preserves_disabled_auto_lock(self):
         self.check_archive_upgrade('v135', True)
 
+    def test_patch_from_public_137(self):
+        self.check_archive_upgrade('v137', True)
+
     def check_archive_upgrade(self, version, hybrid, disable=False):
         import hybrid_install as installer
         archives = list((PROJECT / 'dist' / version).glob('*.tar.gz'))

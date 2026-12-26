@@ -503,6 +503,25 @@ def _target_closed(root, previous, pid):
     return starttime != previous['starttime'] or state == 'Z'
 
 
+def verified_report(username):
+    # An established socket can disappear between ss and ps. Retry only the read.
+    for attempt in range(3):
+        report = observe_session_report([username], with_pids=True)
+        errors = report.get('errors')
+        if not isinstance(errors, list) or not all(isinstance(report.get(k), dict) and
+                isinstance(report[k].get(username), list) for k in ('sessions', 'peers')):
+            raise ValueError('SSH_SESSION_UNCONFIRMED')
+        if not errors:
+            return report
+        if attempt == 2 or any(e['reason'] != 'SSH_PROCESS_UNCONFIRMED' for e in errors):
+            raise ValueError(errors[0]['reason'])
+        time.sleep(0.15)
+
+def require_no_sessions(username):
+    report = verified_report(username)
+    if report['sessions'][username] or report['peers'][username]:
+        raise ValueError('SSH_SESSION_TERMINATION_UNCONFIRMED')
+
 def terminate_ssh_sessions(username, root=Path('/'), grace=2.0):
     """Close one account's live SSH sessions; verified attribution only.
 
@@ -519,10 +538,7 @@ def terminate_ssh_sessions(username, root=Path('/'), grace=2.0):
     teardown fails closed.
     """
     _account_uid(username, root)
-    before = observe_session_report([username], with_pids=True)
-    errors = before.get('errors') or []
-    if errors:
-        raise ValueError(errors[0]['reason'])
+    before = verified_report(username)
     leaders = {pid: ticks for pid, ticks in before['sessions'][username]}
     if not leaders:
         if before['peers'][username]:
@@ -553,9 +569,5 @@ def terminate_ssh_sessions(username, root=Path('/'), grace=2.0):
         if time.monotonic() >= deadline:
             raise ValueError('SSH_SESSION_TERMINATION_UNCONFIRMED')
         time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
-    after = observe_session_report([username], with_pids=True)
-    if after.get('errors'):
-        raise ValueError(after['errors'][0]['reason'])
-    if after['peers'][username]:
-        raise ValueError('SSH_SESSION_TERMINATION_UNCONFIRMED')
+    require_no_sessions(username)
     return {'status': 'confirmed', 'sessions': len(leaders), 'signaled': signaled}

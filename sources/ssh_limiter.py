@@ -89,6 +89,17 @@ def scan(now=None):
                 continue  # no new lock or automatic release from incomplete evidence
             restriction_path = path.with_name('restriction-' + path.name)
             restriction = json.loads(restriction_path.read_text()) if restriction_path.exists() else None
+            if policy.get('hybrid') and restriction and restriction.get('reason') in ('expiry', 'revoke'):
+                command = restriction.get('commandId')
+                if isinstance(command, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', command):
+                    receipt = bridge.STATE / ('command-' + command + '.json')
+                    if receipt.exists() and json.loads(receipt.read_bytes()).get('status') == 'dispatching':
+                        from expired_cleanup import confirm_ssh
+                        try:
+                            confirm_ssh(bridge, identity, command)
+                        except (ValueError, OSError, KeyError):
+                            errors.append({'entitlementId': identity, 'reason': 'RESTRICTION_UNCONFIRMED'})
+                        continue
             action = decision(account, restriction, sessions.get(account['username'], []), limit, now)
             if not action:
                 continue

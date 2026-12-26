@@ -1181,7 +1181,7 @@ def execute_account(request, account_path, target_restriction=None, *, used_suff
         require(observed(protocol, username)['present'])
     # Revoke shares access disablement, never vendor deletion/DB cleanup. The
     # existing account snapshot is the sole credential/block recovery record;
-    # quota, usage, limits and link artifacts remain untouched indefinitely.
+    # Only a separately authorized expiry cleanup may remove those artifacts.
     account['access'] = ('expired' if 'expiry' in active_reasons(target_restriction or restriction)
                          else 'suspend') if held_resume else ('expired' if action == 'suspend' and request.get('reason') == 'expiry' else action)
     save(account_path, account)
@@ -1290,7 +1290,12 @@ def main():
         from backup_export import collect
         require(set(request) == {'version', 'action', 'nodeId'} and STATE == POLICY.parent/'state')
         require(json.loads(POLICY.read_bytes())['nodeId'] == request['nodeId'])
-        backup = collect(POLICY.parent, 4, paired=True)
+        try:
+            backup = collect(POLICY.parent, 4, paired=True)
+        except ValueError as error:
+            if str(error) == 'BACKUP_USAGE_REQUIRED':
+                return {'status': 'needs_reconciliation', 'code': 'BACKUP_USAGE_REQUIRED'}
+            raise
         require(backup['identity']['nodeId'] == request['nodeId'])
         return backup
     if request.get('action') == 'capabilities':
@@ -1309,6 +1314,8 @@ def main():
             actions = [action for action in ('create', 'renew', 'repair', 'revoke', 'suspend', 'resume')
                        if action in policy.get('allowedActions', [])]
             extra = {'connectionDomain': connection_domain()}
+            if policy.get('hybrid') and 'cleanup' in policy.get('allowedActions', []):
+                extra['expiryCleanup'] = True
             if 'unlock_ip' in policy.get('allowedActions', []):
                 extra['unlockIp'] = True
             if policy.get('quotaCollectorExclusive') is True:
@@ -1456,6 +1463,9 @@ def main():
         if policy.get('vendorManifest'):
             verify_vendor_manifest(Path(policy['vendorManifest']))
         from managed_expiry_enrollment import check_mutation, create as enrolled_create
+        if request['action'] == 'cleanup':
+            from expired_cleanup import cleanup
+            return cleanup(sys.modules[__name__], request)
         managed = check_mutation(policy, STATE, _LOCK_FD, request)
         if 'quotaSwitch' in request:
             require(managed and request['action'] == 'renew')

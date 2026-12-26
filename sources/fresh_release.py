@@ -418,6 +418,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
                 hybrid.apply()
                 vendor_manifest.update(hybrid.pins)
                 policy.update(hybrid=True, xrayIpAutoLock=False)
+                policy['allowedActions'].append('cleanup')
                 journal['hybrid']['phase'] = 'installed'
             write(root / 'writer-enrollment.json', enrolled)
             write(root / 'vendor-manifest.json', vendor_manifest)
