@@ -1318,6 +1318,8 @@ def main():
                 extra['expiryCleanup'] = True
             if 'unlock_ip' in policy.get('allowedActions', []):
                 extra['unlockIp'] = True
+            if 'reconcileQuota' in policy.get('allowedActions', []):
+                extra['reconcileQuota'] = True
             if policy.get('quotaCollectorExclusive') is True:
                 extra['quotaPolicyVersion'] = 2
             if policy.get('panelRecoveryEnabled') and 'replacementSelection' not in policy:
@@ -1412,6 +1414,14 @@ def main():
                     result.update(quotaCheckpointStatus='needs_reconciliation')
                 from quota_reconciliation import state_fingerprint
                 result['quotaStateFingerprint'] = state_fingerprint(ledger_path.read_bytes() if ledger_path.exists() else None)
+                if result['access'] == 'normal':
+                    try:
+                        scan = json.loads((STATE / 'quota-last-run.json').read_text())
+                        if any(e.get('entitlementId') == request['entitlementId'] and e.get('reason') != 'QUOTA_STATS_MISSING'
+                               for e in scan.get('errors', [])):
+                            result['reason'] = 'QUOTA_COUNTER_UNCONFIRMED'
+                    except (OSError, ValueError, TypeError, AttributeError):
+                        pass
             if 'quotaProgressDays' in account:
                 result['quotaProgressDays'] = account['quotaProgressDays']
         policy = json.loads(POLICY.read_text()) if POLICY.exists() else {}

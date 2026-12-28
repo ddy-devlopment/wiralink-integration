@@ -149,7 +149,7 @@ def scan():
                 bridge.save(bridge.STATE / ('quota-' + identity + '.json'), ledger)
                 ledgers[identity] = ledger
             except OSError:
-                # Still attempt the durable restriction; report failed accounting persistence.
+                # A failed write is not evidence of exhaustion.
                 errors.append({'entitlementId': identity, 'reason': 'QUOTA_LEDGER_WRITE_FAILED'})
 
         def check_epoch():
@@ -222,7 +222,7 @@ def scan():
                 failure_reason = 'QUOTA_LEDGER_WRITE_FAILED'
                 bridge.save(ledger_path, updated)
             except (ValueError, OSError, subprocess.SubprocessError) as error:
-                # Preserve the previous totals and require operator reconciliation.
+                # Transient read failures leave the last confirmed sample usable.
                 reason = safe_reason(error, failure_reason)
                 if reason == 'QUOTA_STATS_MISSING':
                     observed = check_epoch()
@@ -243,25 +243,22 @@ def scan():
                     return outcome()
                 if reason == 'QUOTA_RECONCILIATION_REQUIRED' and ledger.get('reason') in COUNTER_ERRORS:
                     reason = ledger['reason']
-                uncertain(identity, reason)
+                if reason in ('QUOTA_COUNTER_REGRESSED', 'QUOTA_SAMPLE_CONFLICT', 'QUOTA_RECONCILIATION_REQUIRED'):
+                    uncertain(identity, reason)
                 errors.append({'entitlementId': identity, 'reason': reason})
-                updated = None
+                continue
             if check_epoch() is None:
                 return outcome()
-            if updated is not None:
-                usage = Path('/etc/limit') / account['protocol'] / account['username']
-                try:
-                    usage.parent.mkdir(exist_ok=True, parents=True)
-                    # This is a compatibility projection, never the authoritative ledger.
-                    temporary = usage.with_name('.' + usage.name + '.quota')
-                    temporary.write_text(str(updated['usedBytes']))
-                    temporary.replace(usage)
-                except OSError:
-                    reason = 'QUOTA_PROJECTION_WRITE_FAILED'
-                    uncertain(identity, reason)
-                    errors.append({'entitlementId': identity, 'reason': reason})
-                    updated = None
-            if updated is not None and not exhausted(updated, limit):
+            usage = Path('/etc/limit') / account['protocol'] / account['username']
+            try:
+                usage.parent.mkdir(exist_ok=True, parents=True)
+                # This is a compatibility projection, never the authoritative ledger.
+                temporary = usage.with_name('.' + usage.name + '.quota')
+                temporary.write_text(str(updated['usedBytes']))
+                temporary.replace(usage)
+            except OSError:
+                errors.append({'entitlementId': identity, 'reason': 'QUOTA_PROJECTION_WRITE_FAILED'})
+            if not exhausted(updated, limit):
                 continue
             bridge.require('suspend' in policy['allowedActions'])
             request = {'version': 1, 'commandId': 'quota-' + str(uuid.uuid4()), 'entitlementId': identity, 'action': 'suspend', 'reason': 'quota', 'protocol': account['protocol'], 'username': account['username']}
@@ -271,7 +268,7 @@ def scan():
                 bridge.save(receipt, {'hash': digest, 'status': 'dispatching'})
                 result = bridge.execute(request, path)
                 bridge.save(receipt, {'hash': digest, 'status': 'succeeded', 'result': result})
-                changes.append({'entitlementId': identity, 'reason': reason or 'quota'})
+                changes.append({'entitlementId': identity, 'reason': 'quota'})
             except (ValueError, OSError, subprocess.SubprocessError):
                 # Keep an uncertain receipt/restriction as evidence, never claim a
                 # successful lock or replay it here. Other accounts may still be

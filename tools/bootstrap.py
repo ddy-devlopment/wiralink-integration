@@ -539,11 +539,12 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
     v135_digest = '101eb1866181c2502676926cdcdbbba876557772ed4722b037df1de2112db749'
     v136_digest = '01d0b4cd42ef1cf7ec7352fa3f4a08437b0983d03e5390eb747a0f242021f8eb'
     v137_digest = '20b5d5d087370af63f014f364dfc79f4e6df377fa8179c4326e1e3ac6c62306c'
-    patch_digests = (v130_digest, v131_digest, v132_digest, v133_digest, v134_digest, v135_digest, v136_digest, v137_digest)
+    v138_digest = 'bb463ec626b23ff78f6682ed6ea3b45e5d92b8c665585badd9e4463799668c91'
+    patch_digests = (v130_digest, v131_digest, v132_digest, v133_digest, v134_digest, v135_digest, v136_digest, v137_digest, v138_digest)
     def load(path):
         return json.loads(fs.read(path), object_pairs_hook=fs.unique)
 
-    require(RELEASE['tag'] == 'v1.3.8', 'UPGRADE_TARGET_UNSUPPORTED')
+    require(RELEASE['tag'] == 'v1.3.9', 'UPGRADE_TARGET_UNSUPPORTED')
     manifest = load(bundle_root / 'manifest.json')
     target = {k[8:]: v['sha256'] for k, v in manifest['files'].items() if k.startswith('sources/')}
     fs.native_preflight(sources)
@@ -640,7 +641,7 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
         def persist():
             fs.write(backup / 'upgrade.json', journal)
         persist()
-        fs.write(fence, {'reason': 'UPGRADING_NODE_138'})
+        fs.write(fence, {'reason': 'UPGRADING_NODE_139'})
         try:
             if change:
                 change.apply()
