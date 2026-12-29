@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -15,6 +16,8 @@ import time
 ROOT = Path('/root/wiralink-vpn')
 AUTOCPU = '/usr/bin/autocpu'
 AUTOCPU_SHA256 = 'f046d7609b8f2367e055583b68c9884418364659b23a713d8446e9a3160949b5'
+AUTOCPU_337 = 'b58ca71d45c5159cf5a3e8db723b4f377d3770cd16d876549c40015b82aac962'
+AUTOCPU_PINS = (AUTOCPU_SHA256, AUTOCPU_337)
 CPU_CRON = '/etc/cron.d/cpu_otm'
 CPU_CRON_SHA256 = '08ae4484c671888cf6893ec37a76bbbba4708ec0bf0111aa22d10b3626f769c6'
 ROOT_CRON = '/var/spool/cron/crontabs/root'
@@ -34,8 +37,9 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def initial_status():
-    return {'version': 1, 'autocpuSha256': AUTOCPU_SHA256, 'manualOnly': MANUAL_ONLY,
+def initial_status(cpu_sha=AUTOCPU_SHA256):
+    require(cpu_sha in AUTOCPU_PINS, 'VENDOR_VERSION_CHANGED')
+    return {'version': 1, 'autocpuSha256': cpu_sha, 'manualOnly': MANUAL_ONLY,
             'healthServices': ['xray', 'haproxy', 'nginx', 'ws', 'kyt', 'badvpn3'],
             'licenseCheckPreserved': True, 'deferredTasks': {}}
 
@@ -46,7 +50,7 @@ def record_fixhap(root=ROOT):
     from fresh_release import read, write
     path = root / 'state' / STATE
     value = json.loads(read(path))
-    require(value.get('version') == 1 and value.get('autocpuSha256') == AUTOCPU_SHA256
+    require(value.get('version') == 1 and value.get('autocpuSha256') in AUTOCPU_PINS
             and isinstance(value.get('deferredTasks'), dict), 'STATUS_INVALID')
     now = int(time.time())
     previous = value['deferredTasks'].get('fixhap', {})
@@ -57,6 +61,9 @@ def record_fixhap(root=ROOT):
 
 
 def filtered_source(source):
+    if digest(source) == AUTOCPU_337:
+        # 3.3.7 removed this last line. The whole tail is discarded below.
+        source += b'systemctl restart badvpn3\n'
     require(digest(source) == AUTOCPU_SHA256, 'VENDOR_VERSION_CHANGED')
     text = source.decode('utf-8')
 
@@ -106,8 +113,13 @@ def suspended_cron(raw, *, fresh_install=False):
         require(digest(raw) == ROOT_CRON_SHA256, 'ROOT_CRON_CHANGED')
     body = cron_body(raw)
     expected = ('0 0 * * * /bin/bash -c "wget -qO- \'' + REMOTE_URL + "' | bash\"\n").encode()
-    require(body == expected, 'ROOT_CRON_LAYOUT_CHANGED')
-    return MARKER + b'# ' + body
+    require(body.startswith(expected), 'ROOT_CRON_LAYOUT_CHANGED')
+    extra = body[len(expected):]
+    if extra:
+        require(fresh_install and re.fullmatch(
+            rb'(?:[0-9]|[1-5][0-9]) 4,10,16,22 \* \* \* "/root/\.acme\.sh"/acme\.sh --cron '
+            rb'--home "/root/\.acme\.sh" > /dev/null\n', extra), 'ROOT_CRON_LAYOUT_CHANGED')
+    return MARKER + b'# ' + expected + extra
 
 
 def read_cron(path):

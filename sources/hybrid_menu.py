@@ -17,6 +17,7 @@ from hybrid_install import SAVED, COMMANDS, MENU_COMMANDS
 ENV = {'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root',
        'TERM': os.environ.get('TERM') or 'xterm', 'LC_ALL': 'C.UTF-8'}
 HELPER = f'/usr/bin/python3 -B {ROOT}/hybrid_menu.py --apply'
+MENU_337_SHA256 = 'f8d4735e5a15446a41f067f102384598a1f8422f2dd382eea1d148d1230c4eac'
 PACKED = {
     'm-ssh': '1e58d2f3b076f683d8e02d903ab76ee106831b1e6e6a478be9c2dbbd2e1dd034',
     'renew-ssh': 'a3f85308868cbedb4e8ecbee7bbb151732e8618550d31eaa940a817d04aac685',
@@ -146,9 +147,10 @@ def script(name, raw):
         return part(1)
     if name in ('menu', 'm-xray', 'm-bot', 'm-ftr', 'm-bkp'):
         if name == 'menu':
-            lines[447] = '6) clear; ' + HELPER.replace(' --apply', '') + ' main_menu; break ;;\n'
-            blocked = {450: 'Update Script akan menimpa integrasi. Gunakan upgrade WiraLink.',
-                       454: 'Pemasang eksternal dapat mengganti layanan VPS.'}
+            offset = 38 if fs.digest(raw) == MENU_337_SHA256 else 0
+            lines[447 + offset] = '6) clear; ' + HELPER.replace(' --apply', '') + ' main_menu; break ;;\n'
+            blocked = {450 + offset: 'Update Script akan menimpa integrasi. Gunakan upgrade WiraLink.',
+                       454 + offset: 'Pemasang eksternal dapat mengganti layanan VPS.'}
         elif name == 'm-xray':
             blocked = {577: 'OneRing mengganti binary Xray dan penghitung kuota.'}
         elif name == 'm-bot':

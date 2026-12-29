@@ -71,8 +71,11 @@ def nginx_layout(raw):
 
 
 def proxy_candidate(haproxy, nginx):
-    require(sha(haproxy) == xray_proxy_source.HAPROXY_SHA
-            and nginx_layout(nginx) == NGINX_LAYOUT_SHA256, 'PROXY_LAYOUT_CHANGED')
+    require(nginx_layout(nginx) == NGINX_LAYOUT_SHA256, 'PROXY_LAYOUT_CHANGED')
+    domain = re.search(rb'(?m)^\s*server_name ([^;\s]+);$', nginx)[1]
+    header = b'# CFG LOADBALANCER NEWBIE STORE [ REVISED & SECURED & '
+    normalized = haproxy.replace(header + domain + b' ]\n', header + b'xxx ]\n', 1)
+    require(sha(normalized) == xray_proxy_source.HAPROXY_SHA, 'PROXY_LAYOUT_CHANGED')
     # Same reviewed transform as the lab. Only server_name varies per target.
     return xray_proxy_source.transform(haproxy, nginx)
 

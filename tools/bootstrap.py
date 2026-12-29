@@ -521,6 +521,7 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
     sources = bundle_root / 'sources'
     sys.path.insert(0, str(sources))
     import fresh_release as fs
+    import integration_release
     import node_identity
     from vendor_guard import verify_vendor_manifest
     from xray_loaded_config import legacy_writer_guard
@@ -541,11 +542,16 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
     v137_digest = '20b5d5d087370af63f014f364dfc79f4e6df377fa8179c4326e1e3ac6c62306c'
     v138_digest = 'bb463ec626b23ff78f6682ed6ea3b45e5d92b8c665585badd9e4463799668c91'
     v139_digest = '20df3c273fb7ef590b0c2cb9d3aeb4bd84786e7112a3484a0b9c3fc80955b3d4'
-    patch_digests = (v130_digest, v131_digest, v132_digest, v133_digest, v134_digest, v135_digest, v136_digest, v137_digest, v138_digest, v139_digest)
+    v1310_digest = 'b2e8d93de4d5c2dc5f89bd02e8dd211f30d9c3af894e9efd1980376b4df7e418'
+    v1311_digest = '360df7af147860862e26224f3d320524a8bd319457981827b98f70074e09ff3a'
+    v1311_compat_digest = '8362c7e79d30197f273a0f10ac8e1beecd3a4f7f95314e8a1b0d69fcaf94d2ea'
+    patch_digests = (v130_digest, v131_digest, v132_digest, v133_digest, v134_digest, v135_digest,
+                     v136_digest, v137_digest, v138_digest, v139_digest, v1310_digest,
+                     v1311_digest, v1311_compat_digest)
     def load(path):
         return json.loads(fs.read(path), object_pairs_hook=fs.unique)
 
-    require(RELEASE['tag'] == 'v1.3.11', 'UPGRADE_TARGET_UNSUPPORTED')
+    require(RELEASE['tag'] == integration_release.VERSION, 'UPGRADE_TARGET_UNSUPPORTED')
     manifest = load(bundle_root / 'manifest.json')
     target = {k[8:]: v['sha256'] for k, v in manifest['files'].items() if k.startswith('sources/')}
     fs.native_preflight(sources)
@@ -601,7 +607,12 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
             verify_pins(policy)
         require(not no_xray_ip_lock or installed_hybrid or hybrid, 'HYBRID_REQUIRED')
         disable_lock = no_xray_ip_lock and policy.get('xrayIpAutoLock') is not False
-        if current == target and (not hybrid or installed_hybrid) and proxy is None and not disable_lock:
+        cron = fs.protected(fs.CRON)
+        schedule = fs.read(fs.CRON)
+        require(cron.st_gid == 0 and stat.S_IMODE(cron.st_mode) == 0o644 and not os.listxattr(fs.CRON)
+                and schedule in (fs.LEGACY_SCHEDULE, fs.SCHEDULE), 'SCHEDULE_CHANGED')
+        migrate_schedule = schedule == fs.LEGACY_SCHEDULE
+        if current == target and (not hybrid or installed_hybrid) and proxy is None and not disable_lock and not migrate_schedule:
             return 'already-current'
         if installed_hybrid:
             require(current == target or sha(raw) in (hybrid_b3_digest, hybrid_b6_digest, *patch_digests), 'UPGRADE_SOURCE_UNSUPPORTED')
@@ -628,6 +639,9 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
         for name, data in before.items():
             fs.write(backup / name, data)
         require(all(fs.read(backup / name) == data for name, data in before.items()), 'BACKUP_UNCONFIRMED')
+        if migrate_schedule:
+            fs.write(backup / fs.CRON.name, schedule)
+            require(fs.read(backup / fs.CRON.name) == schedule, 'BACKUP_UNCONFIRMED')
         if change:
             receipt['vendor'].update(change.pins)
             after['vendor-manifest.json'] = json.dumps(receipt['vendor'], sort_keys=True).encode()
@@ -642,8 +656,13 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
         def persist():
             fs.write(backup / 'upgrade.json', journal)
         persist()
-        fs.write(fence, {'reason': 'UPGRADING_NODE_1311'})
+        fs.write(fence, {'reason': 'UPGRADING_NODE_1312'})
+        cron_started = False
         try:
+            if migrate_schedule:
+                require(fs.read(fs.CRON) == schedule, 'SCHEDULE_CHANGED')
+                cron_started = True
+                fs.write(fs.CRON, fs.SCHEDULE, 0o644)
             if change:
                 change.apply()
             if proxy:
@@ -660,9 +679,14 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
             after['fresh-release.json'] = json.dumps(dict(receipt, sources=target), sort_keys=True).encode()
             for name, data in after.items():
                 fs.write(root / name, data)
-            require(all(fs.read(root / n) == data for n, data in after.items()), 'UPGRADE_READBACK_FAILED')
+            require(fs.read(fs.CRON) == fs.SCHEDULE and all(fs.read(root / n) == data for n, data in after.items()),
+                    'UPGRADE_READBACK_FAILED')
             verify_vendor_manifest(root / 'vendor-manifest.json')
         except BaseException:
+            if cron_started:
+                require(fs.read(fs.CRON) in (schedule, fs.SCHEDULE), 'ROLLBACK_CONFLICT')
+                fs.write(fs.CRON, schedule, 0o644)
+                require(fs.read(fs.CRON) == schedule, 'ROLLBACK_UNCONFIRMED')
             if proxy:
                 proxy.rollback()
             for name, data in before.items():

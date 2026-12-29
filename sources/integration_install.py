@@ -40,7 +40,7 @@ def preflight(bundle, digest, settings):
     pins = release.native_preflight(Path(bundle) / 'sources')
     for name, expected in pins.items():
         release.require(package.sha(package.read(Path(bundle) / 'vendor-engine' / name)) == expected, 'ENGINE_CHANGED')
-    for name, expected in release.WRITERS.items():
+    for name, expected in release.writer_pins(release.read(Path(release.maintenance.AUTOCPU))).items():
         release.require(package.sha(release.read(Path(name))) == expected
                         and not os.path.lexists(name + '.wiralink-original'), 'VENDOR_CHANGED')
     release.require(package.sha(release.read(Path(release.maintenance.CPU_CRON))) == release.maintenance.CPU_CRON_SHA256,

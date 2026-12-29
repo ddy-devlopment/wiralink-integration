@@ -12,14 +12,15 @@ from hybrid_accounts import check, inventory, ROOT
 COMMANDS = ('menu add-ssh add-xray lock unlock lock-xray unlock-xray renew-ssh renew-xray del-ssh del-xray '
             'trial-ssh trial-xray trial3 m-ssh m-xray ganti-ip-ssh change-ip-xray change-quota-xray '
             'restore restorepot recover recovery-xray limitssh-on-off limit-on-off limitssh-ip apisellvpn').split()
-COMMAND_PINS = {
-    b'3.3.3': 'c991dc073ba8e30c61904e04953ce1e5aa7a001e24d025cc4af9d95383bb1134',
-    b'3.3.5': '8abc198546f75793d44172a6c2123c7fcd33785647fb61cc04b79558e849f381',
-}
 MENU_COMMANDS = 'ceklim user-ssh delexp check-xray cek-xray m-ftr m-bot reset m-bkp'.split()
-MENU_PINS = {
-    b'3.3.3': 'fce16c62d98fa144e1fa987abd0e650ae12d774907a66e581d2fbc928f57cca3',
-    b'3.3.5': 'ef9706025750f89815d7ba324b55eb4e7f58fe339ec48f8ebe5a20b35d292901',
+# Each reviewed version pins the original COMMANDS and MENU_COMMANDS as a pair.
+VENDOR_PINS = {
+    b'3.3.3': ('c991dc073ba8e30c61904e04953ce1e5aa7a001e24d025cc4af9d95383bb1134',
+               'fce16c62d98fa144e1fa987abd0e650ae12d774907a66e581d2fbc928f57cca3'),
+    b'3.3.5': ('8abc198546f75793d44172a6c2123c7fcd33785647fb61cc04b79558e849f381',
+               'ef9706025750f89815d7ba324b55eb4e7f58fe339ec48f8ebe5a20b35d292901'),
+    b'3.3.7': ('ef8fdb764aa4dd3785025896a00b4d132c494bbb471abce99499ff2b370ac217',
+               'ef9706025750f89815d7ba324b55eb4e7f58fe339ec48f8ebe5a20b35d292901'),
 }
 CRON_PIN = '6fb8c9448372e5f249762626f08b0e8b5f126a8d9cde333815c175f80ebbcf60'
 API = Path('/usr/bin/api-serversellvpn')
@@ -74,12 +75,13 @@ class Change:
 
     def prepare(self):
         version = fs.read(VERSION).strip()
-        check(version in COMMAND_PINS, 'VENDOR_VERSION')
-        extra = group_pin([MENU.with_name(n) for n in MENU_COMMANDS], MENU_PINS[version])
+        check(version in VENDOR_PINS, 'VENDOR_VERSION')
+        commands_pin, menu_pin = VENDOR_PINS[version]
+        extra = group_pin([MENU.with_name(n) for n in MENU_COMMANDS], menu_pin)
         if self.extend:
             # A b3 installation already owns the first group and the schedules.
             fs.protected(SAVED, directory=True)
-            group_pin([SAVED / n for n in COMMANDS], COMMAND_PINS[version])
+            group_pin([SAVED / n for n in COMMANDS], commands_pin)
             check(not any(os.path.lexists(SAVED / p.name) for p in extra), 'WRITER_CONFLICT')
             self.before = extra
             self.wrappers()
@@ -87,7 +89,7 @@ class Change:
         check(not os.path.lexists(SAVED) and not os.path.lexists('/etc/cron.d/limitsship'), 'WRITER_CONFLICT')
         check(fs.protected(API, directory=True).st_dev == Path('/root').stat().st_dev, 'API_LOCATION')
         self.initial = service()
-        self.before = group_pin([Path('/usr/bin') / n for n in COMMANDS], COMMAND_PINS[version])
+        self.before = group_pin([MENU.with_name(n) for n in COMMANDS], commands_pin)
         self.before.update(extra)
         if os.path.lexists(MENU.with_suffix('.1')):
             check(fs.read(MENU.with_suffix('.1')) == self.before[MENU], 'LOGIN_MENU_CHANGED')

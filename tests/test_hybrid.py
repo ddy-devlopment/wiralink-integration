@@ -24,6 +24,65 @@ import bootstrap
 
 
 class HybridTests(unittest.TestCase):
+    def test_hybrid_selects_both_reviewed_groups_and_rejects_unknown_versions(self):
+        import hybrid_install as installer
+        expected = {b'3.3.3': ('c991dc07', 'fce16c62'), b'3.3.5': ('8abc1985', 'ef970602'),
+                    b'3.3.7': ('ef8fdb76', 'ef970602')}
+        for version, prefixes in expected.items():
+            with (self.subTest(version=version), patch.object(fs, 'read', return_value=version + b'\n'),
+                  patch.object(fs, 'protected'), patch.object(installer, 'group_pin', return_value={}) as pin):
+                installer.Change({'hybrid': True}).prepare()
+                self.assertEqual(tuple(c.args[1][:8] for c in reversed(pin.call_args_list)), prefixes)
+        with patch.object(fs, 'read', return_value=b'3.3.8'), self.assertRaisesRegex(ValueError, 'VENDOR_VERSION'):
+            installer.Change().prepare()
+        with patch.object(fs, 'read', return_value=b'changed'), self.assertRaisesRegex(ValueError, 'VENDOR_CHANGED'):
+            installer.group_pin([installer.MENU], installer.VENDOR_PINS[b'3.3.7'][0])
+
+    def test_only_reviewed_maintenance_sources_are_enrolled(self):
+        scheduler = fs.maintenance
+        for digest in (scheduler.AUTOCPU_SHA256, scheduler.AUTOCPU_337):
+            with patch.object(fs, 'digest', return_value=digest):
+                self.assertEqual(fs.writer_pins(b'fixture')[scheduler.AUTOCPU], digest)
+                self.assertEqual(scheduler.initial_status(digest)['autocpuSha256'], digest)
+        for check in (fs.writer_pins, scheduler.filtered_source):
+            with self.assertRaisesRegex(ValueError, 'VENDOR_.*CHANGED'):
+                check(b'changed')
+
+    def test_menu_keeps_update_and_external_installer_blocked_on_both_layouts(self):
+        import hybrid_menu as menu
+        for offset in (0, 38):
+            lines = ['# unchanged\n'] * 500
+            for i in (448, 450, 454):
+                lines[i + offset - 1] = '6) forbidden ;;\n'
+            raw = ''.join(lines).encode()
+            with patch.object(menu, 'MENU_337_SHA256', fs.digest(raw) if offset else 'other'):
+                result = menu.script('menu', raw)
+            self.assertNotIn('forbidden', result)
+            self.assertIn(' main_menu; break', result)
+            self.assertIn('Update Script', result)
+            self.assertIn('Pemasang eksternal', result)
+
+    def test_only_stock_acme_schedule_survives_remote_job_suspension(self):
+        cron = fs.maintenance
+        job = ('0 0 * * * /bin/bash -c "wget -qO- \'' + cron.REMOTE_URL + "' | bash\"\n").encode()
+        acme = b'29 4,10,16,22 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh" > /dev/null\n'
+        self.assertEqual(profile.cron_candidate(job + acme), cron.MARKER + b'# ' + job + acme)
+        for extra in (acme + acme, acme.replace(b'29 ', b'60 '), acme.replace(b'--cron', b'--other'), b'* * * * * true\n'):
+            with self.assertRaisesRegex(ValueError, 'ROOT_CRON_LAYOUT_CHANGED'):
+                profile.cron_candidate(job + extra)
+
+    def test_only_matching_domain_in_proxy_comment_is_normalized(self):
+        ha = b'# CFG LOADBALANCER NEWBIE STORE [ REVISED & SECURED & xxx ]\nfrontend fixed\n'
+        ng = b'server_name node.invalid;\n' * 3
+        with (patch.object(profile.xray_proxy_source, 'HAPROXY_SHA', fs.digest(ha)),
+              patch.object(profile, 'NGINX_LAYOUT_SHA256', profile.nginx_layout(ng)),
+              patch.object(profile.xray_proxy_source, 'transform', side_effect=lambda h, n: (h, n))):
+            candidate = ha.replace(b'xxx', b'node.invalid')
+            self.assertEqual(profile.proxy_candidate(candidate, ng), (candidate, ng))
+            for other in (candidate + b'changed', ha.replace(b'xxx', b'other.invalid')):
+                with self.assertRaisesRegex(ValueError, 'PROXY_LAYOUT_CHANGED'):
+                    profile.proxy_candidate(other, ng)
+
     def test_restart_checkpoints_before_vpn_services_and_leaves_network_rules_alone(self):
         import hybrid_menu as menu
         events = []
@@ -267,11 +326,22 @@ class HybridTests(unittest.TestCase):
     def test_patch_from_public_139(self):
         self.check_archive_upgrade('v1.3.9', True)
 
+    def test_patch_from_public_1311(self):
+        for hybrid in (False, True):
+            with self.subTest(hybrid=hybrid):
+                self.check_archive_upgrade('v1.3.11', hybrid)
+
+    def test_patch_from_previous_compatibility_builds(self):
+        for version in ('v1.3.10-*', 'v1.3.11-*'):
+            with self.subTest(version=version):
+                self.check_archive_upgrade(version, True)
+
     def check_archive_upgrade(self, version, hybrid, disable=False):
         import hybrid_install as installer
-        archives = list((PROJECT / 'dist' / version).glob('*.tar.gz'))
+        archives = list((PROJECT / 'dist').glob(version + '/*.tar.gz'))
         if not archives:
             self.skipTest('supply the previous release in dist/' + version)
+        self.assertEqual(len(archives), 1)
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             root, stage, bundle = base/'node', base/'stage', base/'bundle'
@@ -294,6 +364,8 @@ class HybridTests(unittest.TestCase):
             host = '.'.join(['8']*4)
             identity = dict(host=host, nodeId=node, installationId=str(uuid.uuid4()), machineId=machine)
             fs.write(base/'machine', machine)
+            cron = base/'wiralink-fresh'
+            fs.write(cron, fs.LEGACY_SCHEDULE, 0o644)
             fs.write(root/'source-manifest.json', old)
             fs.write(root/'installation.json', dict(identity, sourceManifestSha256=fs.digest((root/'source-manifest.json').read_bytes())))
             if version == 'v135':
@@ -343,20 +415,32 @@ class HybridTests(unittest.TestCase):
                   patch.object(fs, 'locked', side_effect=lambda _: lock(base/'lock')),
                   patch.object(fs, 'native_preflight'),
                   patch.object(installer.subprocess, 'check_output', return_value=''),
-                  patch.dict(installer.COMMAND_PINS, {b'fixture': fixture_pin([installed/n for n in installer.COMMANDS]) if hybrid else ''}),
-                  patch.dict(installer.MENU_PINS, {b'fixture': fixture_pin(extra)}),
+                  patch.object(fs, 'CRON', cron),
+                  patch.dict(installer.VENDOR_PINS, {b'fixture': (fixture_pin([installed/n for n in installer.COMMANDS]) if hybrid else '', fixture_pin(extra))}),
                   patch.multiple(installer, SAVED=root/'vendor-originals', MENU=base/'menu', API=base/'api-serversellvpn',
                                  VERSION=version_file, service=lambda: ('inactive', 'disabled'))):
                 if hybrid:
                     with patch.object(installer, 'service', return_value=('active','enabled')), self.assertRaisesRegex(ValueError, 'SELLVPN_ACTIVE'):
                         bootstrap.upgrade_node(bundle, node, apply=True, hybrid=True)
+                fs.write(cron, fs.LEGACY_SCHEDULE + b'# local\n', 0o644)
+                with self.assertRaisesRegex(ValueError, 'SCHEDULE_CHANGED'):
+                    bootstrap.upgrade_node(bundle, node, apply=True)
+                self.assertEqual(cron.read_bytes(), fs.LEGACY_SCHEDULE + b'# local\n')
+                fs.write(cron, fs.LEGACY_SCHEDULE, 0o644)
                 self.assertEqual(bootstrap.upgrade_node(bundle, node), 'upgrade-available')
+                self.assertEqual(cron.read_bytes(), fs.LEGACY_SCHEDULE)
                 with patch.object(fs, 'write', side_effect=interrupted), self.assertRaises(OSError):
                     bootstrap.upgrade_node(bundle, node, apply=True, no_xray_ip_lock=disable)
                 self.assertEqual({p: p.read_bytes() for p in root.rglob('*') if p.is_file()}, before)
+                self.assertEqual(cron.read_bytes(), fs.LEGACY_SCHEDULE)
                 self.assertTrue(all(p.read_bytes() == raw and p.stat().st_mode & 0o777 == 0o755 for p, raw in extra.items()))
                 self.assertEqual(bootstrap.upgrade_node(bundle, node, apply=True, hybrid=hybrid, no_xray_ip_lock=disable), 'upgraded')
                 self.assertEqual(bootstrap.upgrade_node(bundle, node, apply=True, no_xray_ip_lock=disable), 'already-current')
+                self.assertEqual(cron.read_bytes(), fs.SCHEDULE)
+                self.assertNotIn(b'root /usr/bin/xp ', fs.SCHEDULE)
+                self.assertEqual(fs.SCHEDULE.count(b'vendor_dispatch.py /usr/bin/xp '), 1)
+                self.assertEqual(cron.stat().st_mode & 0o777, 0o644)
+                self.assertTrue(all((d/cron.name).read_bytes() == fs.LEGACY_SCHEDULE for d in stage.glob('before-v130-*')))
                 expected = json.loads(before[root/'policy.json'])
                 if disable:
                     expected['xrayIpAutoLock'] = False

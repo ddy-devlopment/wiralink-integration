@@ -22,6 +22,18 @@ import vendor_maintenance_scheduler as maintenance
 HOST = None  # Installation settings must supply a validated fresh target.
 ROOT = Path('/root/wiralink-vpn')
 STAGE = Path('/root/wiralink-integration-stage')
+CRON = Path('/etc/cron.d/wiralink-fresh')
+# The old job went through a vendor-owned executable which an update could replace.
+LEGACY_SCHEDULE = b'''SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+* * * * * root /usr/bin/python3 /root/wiralink-vpn/quota_writer.py >/dev/null 2>&1
+* * * * * root /usr/bin/python3 /root/wiralink-vpn/ssh_limiter.py >/dev/null 2>&1
+* * * * * root /usr/bin/xp >/dev/null 2>&1
+17 * * * * root /usr/bin/python3 /root/wiralink-vpn/backup_export.py --format-version 4 >/dev/null 2>&1
+* * * * * root /usr/bin/python3 /root/wiralink-vpn/xray_limiter.py >/dev/null 2>&1
+'''
+SCHEDULE = LEGACY_SCHEDULE.replace(b'root /usr/bin/xp ',
+    b'root /usr/bin/python3 -B /root/wiralink-vpn/vendor_dispatch.py /usr/bin/xp ')
 CONFIG_SHA256 = None
 WRITERS = {
     '/usr/bin/xp': '2d276e2d6234314eed4793ae732ee0a4390451bc518a58f9c55b945d16631b7f',
@@ -148,6 +160,12 @@ def native_preflight(source_dir):
     return json.loads(result.stdout, object_pairs_hook=unique)
 
 
+def writer_pins(cpu):
+    cpu_pin = digest(cpu)
+    require(cpu_pin in maintenance.AUTOCPU_PINS, 'VENDOR_CHANGED')
+    return {**WRITERS, maintenance.AUTOCPU: cpu_pin}
+
+
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -223,10 +241,11 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
         compile(raw, name, 'exec')
         sources[name] = raw
     dependencies(sources)
-    for name, sha in WRITERS.items():
+    writers = writer_pins(read(at(maintenance.AUTOCPU)))
+    for name, sha in writers.items():
         if digest(read(at(name))) != sha or os.path.lexists(at(name + '.wiralink-original')):
             raise ValueError('FRESH_RELEASE_VENDOR_CHANGED')
-    cron = at('/etc/cron.d/wiralink-fresh')
+    cron = at(CRON)
     if os.path.lexists(cron):
         raise ValueError('FRESH_RELEASE_SCHEDULE_EXISTS')
     recipient = read(stage / 'backup-recipient.pub')
@@ -270,7 +289,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
         if digest(read_vendor_config(at('/etc/xray/config.json'))) != config_sha:
             raise ValueError('FRESH_RELEASE_CONFIG_CHANGED')
         originals = {}
-        for name, sha in WRITERS.items():
+        for name, sha in writers.items():
             path = at(name)
             raw = read(path)
             require(digest(raw) == sha and not os.path.lexists(at(name + '.wiralink-original')), 'VENDOR_CHANGED')
@@ -358,7 +377,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
             write(root / 'source-manifest.json', manifest)
             write(root / 'backup-recipient.pub', recipient)
             write(root / 'state/managed-expiry-inventory.json', {'version': 1, 'generation': 0, 'entries': {}})
-            write(root / 'state' / maintenance.STATE, maintenance.initial_status())
+            write(root / 'state' / maintenance.STATE, maintenance.initial_status(writers[maintenance.AUTOCPU]))
             policy = {'host': host, 'machineId': read(at('/etc/machine-id')).decode().strip(),
                        'mutations': False, 'usernamePrefix': '',
                        'allowedActions': ['create', 'renew', 'suspend', 'resume', 'revoke'],
@@ -393,7 +412,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
             vendor_manifest[maintenance.CPU_CRON] = digest(cpu_raw)
             vendor_manifest[str(ROOT / 'release-originals/root.crontab')] = digest(cron_original['raw'])
             vendor_manifest[str(ROOT / 'release-originals/cpu_otm')] = digest(cpu_raw)
-            for name, sha in WRITERS.items():
+            for name, sha in writers.items():
                 path = at(name)
                 original = read(path)
                 if digest(original) != sha:
@@ -433,15 +452,7 @@ def main(filesystem=Path('/'), *, stage_path=None, installation=None):
             # Enable only once all ownership guards and roots are published.
             policy['mutations'] = True
             write(root / 'policy.json', policy)
-            schedule = ('SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
-                        '* * * * * root /usr/bin/python3 /root/wiralink-vpn/quota_writer.py >/dev/null 2>&1\n'
-                        '* * * * * root /usr/bin/python3 /root/wiralink-vpn/ssh_limiter.py >/dev/null 2>&1\n'
-                        '* * * * * root /usr/bin/xp >/dev/null 2>&1\n'
-                        '17 * * * * root /usr/bin/python3 /root/wiralink-vpn/backup_export.py --format-version 3 >/dev/null 2>&1\n')
-            if fresh:
-                schedule = schedule.replace('--format-version 3', '--format-version 4')
-                schedule += '* * * * * root /usr/bin/python3 /root/wiralink-vpn/xray_limiter.py >/dev/null 2>&1\n'
-            write(cron, schedule, 0o644)
+            write(cron, SCHEDULE, 0o644)
             journal.update(status='activated', configSha256=config_sha,
                            sources=manifest, vendor=vendor_manifest)
             write(journal_path, journal)
