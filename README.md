@@ -4,6 +4,8 @@ Installer integrasi panel untuk **VPS dengan vendor VPN yang kompatibel**, koson
 Repo ini terpisah dari aplikasi panel/PPOB. Paket hanya berisi source integrasi,
 enam engine vendor yang dipin hash, dan template pengaturan.
 
+**v1.3.11 · Antrean SSH Hybrid:** saat konfirmasi akhir pembatasan akun kedaluwarsa terlambat, node dapat membuktikan login sudah terkunci dan tidak ada proses tulis lain. Panel v1.5.20 dapat melanjutkan akun lain bila bukti cocok. Konfirmasi sesi dan hasil perintah asli tetap wajib. Upgrade dari v1.3.9 mempertahankan akun dan pengaturan.
+
 **v1.3.9 · Kuota akun panel:** bila pembacaan pemakaian gagal sementara, akses tetap berjalan dan pemeriksaan berikutnya mencoba lagi dari catatan terakhir. Kunci kuota hanya dipasang saat pemakaian terkonfirmasi mencapai batas. Pemakaian yang belum tercatat saat Xray dimulai ulang bisa terlewat. Upgrade tidak membuka kunci lama atau mengaktifkan izin pemulihan kuota. Panel v1.5.18 memeriksa izin ini sebelum mengirim perintah.
 
 **v1.3.8 · Akun kedaluwarsa:** pada Hybrid, panel v1.5.13 dapat membersihkan akun trial dan gratis yang sudah kedaluwarsa setelah penguncian terkonfirmasi. Akun berbayar menunggu lewat 30 hari. Pemeriksaan SSH memerlukan kepemilikan lock dan laporan sesi bersih. Backup memberi tahu panel jika catatan pemakaian wajib belum tersedia. Upgrade mempertahankan paket dan pemakaian pelanggan.

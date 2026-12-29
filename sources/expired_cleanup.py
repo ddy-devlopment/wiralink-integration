@@ -38,7 +38,7 @@ def policy_for(bridge):
     return policy
 
 
-def locked_ssh(bridge, account):
+def verify_ssh_login_lock(bridge, account):
     name = account['username']
     require(account['protocol'] == 'ssh' and bridge.owned_lock(account) and
             bridge.guard(account, bridge.CONFIG, allow_locked=True) == 'present' and
@@ -47,12 +47,15 @@ def locked_ssh(bridge, account):
     user, = [u for u in users if u[0] == name]
     require(1000 <= int(user[2]) < 65534 and sum(u[2] == user[2] for u in users) == 1 and
             user[5:] == ['/home/' + name, '/bin/false'] and not os.path.lexists(user[5]))
-    require_no_sessions(name)
+
+
+def locked_ssh(bridge, account):
+    verify_ssh_login_lock(bridge, account)
+    require_no_sessions(account['username'])
     require(bridge.owned_lock(account))
 
 
-def confirm_ssh(bridge, eid, command, *, following_revoke=False, verify_only=False):
-    """Read postconditions only. Never relock, terminate a process or replay a command."""
+def pending_ssh(bridge, eid, command, following_revoke=False):
     policy = policy_for(bridge)
     state = bridge.STATE
     require(all(re.fullmatch(r'[A-Za-z0-9_-]{1,100}', v) for v in (eid, command)))
@@ -79,11 +82,39 @@ def confirm_ssh(bridge, eid, command, *, following_revoke=False, verify_only=Fal
                protocol='ssh', reason='expiry' if action == 'suspend' else 'admin')
     require(action in policy['allowedActions'] and enrollment.check_mutation(policy, state, bridge._LOCK_FD, req))
     require(pending['status'] == 'dispatching' and pending['hash'] == enrollment.request_hash(req))
+    return policy, account, lock, pending
+
+
+def ssh_expiry_hold(bridge, eid, observed, restriction):
+    """Only the SSH login lock is proven. Session closure and final receipt remain unresolved."""
+    try:
+        with bridge.mutation_lock(blocking=False):
+            command = restriction['commandId']
+            policy, account, lock, _ = pending_ssh(bridge, eid, command)
+            require(account == observed and lock == restriction and lock['phase'] == 'applying'
+                    and lock['transition'] == 'suspend' and lock['reason'] == 'expiry'
+                    and account['access'] in ('active', 'resume'))
+            verify_ssh_login_lock(bridge, account)
+            require(all(p.name == 'command-' + command + '.json' or read(p)['status'] == 'succeeded'
+                        for p in bridge.STATE.glob('command-*.json')))
+            return dict(nodeId=policy['nodeId'], installationId=policy['installationId'], entitlementId=eid,
+                        generation=lock['generation'], commandId=command, expiresAt=account['entitlementExpiresAt'])
+    except (ValueError, OSError, KeyError, TypeError):
+        return None
+
+
+def confirm_ssh(bridge, eid, command, *, following_revoke=False, verify_only=False):
+    """Read postconditions only. Never relock, terminate a process or replay a command."""
+    _, account, lock, pending = pending_ssh(bridge, eid, command, following_revoke)
+    path = bridge.STATE / ('account-' + eid + '.json')
+    restriction = bridge.STATE / ('restriction-' + path.name)
+    receipt = bridge.STATE / ('command-' + command + '.json')
+    action = lock['transition']
     locked_ssh(bridge, account)
     if verify_only:
         return
     account['access'] = 'expired' if action == 'suspend' else 'revoke'
-    lock.update(phase='confirmed', confirmedAt=now.isoformat())
+    lock.update(phase='confirmed', confirmedAt=dt.datetime.now(dt.timezone.utc).isoformat())
     bridge.save(path, account)
     bridge.save(restriction, lock)
     require(read(path) == account and read(restriction) == lock and bridge.owned_lock(account))

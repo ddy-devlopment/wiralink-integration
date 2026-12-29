@@ -2,6 +2,7 @@ import datetime as dt
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,38 @@ import ssh_sessions
 
 
 class ExpiryTests(unittest.TestCase):
+    def test_account_hold_is_read_only_and_bound_to_a_finished_ssh_write(self):
+        deadline = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat()
+        account = dict(protocol='ssh', access='active', username='demo', entitlementExpiresAt=deadline, expiry='2099-01-01')
+        lock = dict(phase='applying', status='locked', generation='one', expiresAt=deadline, commandId='op', transition='suspend', reason='expiry')
+        request = dict(version=1, commandId='op', entitlementId='acct', action='suspend', reason='expiry', username='demo', protocol='ssh')
+        pending = dict(status='dispatching', hash=cleanup.enrollment.request_hash(request))
+        policy = dict(allowedActions=['suspend'], nodeId='node', installationId='install')
+        with tempfile.TemporaryDirectory() as root, patch.object(bridge,'STATE',Path(root)), patch.object(bridge,'LOCK',Path(root)/'lock'), \
+                patch.object(cleanup,'policy_for',return_value=policy) as gate, patch.object(cleanup.enrollment,'check_mutation',return_value=True), \
+                patch.object(cleanup,'verify_ssh_login_lock') as login, patch.object(bridge,'save') as save:
+            for name, data in [('account-acct', account), ('restriction-account-acct', lock), ('command-op', pending)]:
+                (Path(root)/(name+'.json')).write_text(json.dumps(data))
+            def inspect():
+                return cleanup.ssh_expiry_hold(bridge,'acct',account,lock)
+            with bridge.mutation_lock():
+                self.assertIsNone(inspect())
+            self.assertEqual(inspect(), dict(commandId='op',generation='one',nodeId='node',installationId='install',
+                                              entitlementId='acct',expiresAt=deadline))
+            login.side_effect=ValueError()
+            self.assertIsNone(inspect())
+            login.side_effect=None
+            gate.side_effect=ValueError()
+            self.assertIsNone(inspect())
+            gate.side_effect=None
+            (Path(root)/'command-other.json').write_text(json.dumps(pending))
+            self.assertIsNone(inspect())
+            (Path(root)/'command-other.json').unlink()
+            for change in (dict(hash='wrong'),dict(status='succeeded')):
+                (Path(root)/'command-op.json').write_text(json.dumps(dict(pending,**change)))
+                self.assertIsNone(inspect())
+            save.assert_not_called()
+
     def test_paid_inclusive_boundary_and_renewed_or_unknown_proof(self):
         expired = dt.datetime.now(dt.timezone.utc)
         end = expired + dt.timedelta(days=30)

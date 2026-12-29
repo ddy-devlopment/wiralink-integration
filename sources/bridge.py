@@ -119,12 +119,12 @@ def run(args, **kwargs):
 
 
 @contextmanager
-def mutation_lock():
+def mutation_lock(*, blocking=True):
     global _LOCK_FD
     # /run is empty on boot. Cron and the installer must create the same private lock.
     fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, 'r+b') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
         require(os.path.samestat(os.fstat(fd), os.lstat(LOCK)))
         previous = _LOCK_FD
         _LOCK_FD = lock.fileno()
@@ -1435,6 +1435,12 @@ def main():
         if not service_ok():
             result['access'] = 'unknown'
             result['reason'] = 'SERVICE_UNHEALTHY'
+        if (request['protocol'] == 'ssh' and result['reason'] == 'RESTRICTION_UNCONFIRMED'
+                and result['recovery'] == 'complete' and result['present'] and result.get('restrictionPhase') == 'applying'):
+            from expired_cleanup import ssh_expiry_hold
+            proof = ssh_expiry_hold(sys.modules[__name__], request['entitlementId'], account, restriction)
+            if proof:
+                result['sshExpiryHold'] = proof
         if (not restriction_path.exists() and account.get('access') == 'active'
                 and result['access'] == 'normal' and result['recovery'] == 'complete'):
             result['restrictionConfirmed'] = True

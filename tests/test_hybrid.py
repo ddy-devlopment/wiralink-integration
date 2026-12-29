@@ -264,6 +264,9 @@ class HybridTests(unittest.TestCase):
     def test_patch_from_public_138(self):
         self.check_archive_upgrade('v1.3.8', True)
 
+    def test_patch_from_public_139(self):
+        self.check_archive_upgrade('v1.3.9', True)
+
     def check_archive_upgrade(self, version, hybrid, disable=False):
         import hybrid_install as installer
         archives = list((PROJECT / 'dist' / version).glob('*.tar.gz'))
