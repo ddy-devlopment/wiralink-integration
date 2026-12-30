@@ -17,7 +17,7 @@ LIMITER_PINS = {
     '/usr/bin/cron_limitip': '5352834796f989decf48d43226e232cefc1f6ae694c3c622e2b4d39852eeb233',
     '/usr/bin/limitsship': '61760c8816b4a4fec9ff8c21e549464d11868733cbca7a7f3c4ca432fdc36754',
 }
-NAME = re.compile(r'[A-Za-z0-9_]{3,32}')
+NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}')
 IDENTITY = re.compile(r'[A-Za-z0-9_-]{1,100}')
 
 
@@ -65,7 +65,7 @@ def managed_names(policy, state):
         account = json.loads(accounts[identity])
         protocol, requested = intent.get('protocol'), intent.get('requestedUsername')
         require(protocol in inventory.PROTOCOLS and isinstance(requested, str)
-                and re.fullmatch(r'[A-Za-z0-9_]{3,20}', requested), 'IDENTITY_INVALID')
+                and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,19}', requested), 'IDENTITY_INVALID')
         require(account['protocol'] == protocol and re.fullmatch(
             re.escape(requested + inventory.SUFFIX[protocol]) + r'\d{3}', account['username']), 'IDENTITY_PENDING')
 

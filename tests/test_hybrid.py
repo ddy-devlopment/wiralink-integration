@@ -24,6 +24,94 @@ import bootstrap
 
 
 class HybridTests(unittest.TestCase):
+    def test_manual_changes_preserve_neighbours_and_exclude_panel(self):
+        import hybrid_menu as menu
+        now = dt.datetime(2026, 12, 30, tzinfo=dt.timezone.utc)
+        for proto in ('ssh', 'vmess', 'vless', 'trojan'):
+            with self.subTest(proto=proto), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                files = tuple(base / key for key in ('db', 'ip', 'cap', 'usage'))
+                locks = base/'locks'
+                locks.write_text('#vmess\n#vless\n#trojan\n')
+                name = 'andi.1'
+                token = '#ssh#' if proto == 'ssh' else '###'
+                neighbours = ''.join(f'{token} {n} other\n' for n in ('andi-1', 'andix1', 'andi.1-2'))
+                files[0].write_text(neighbours)
+                with (patch.object(vendor, 'ROOT', base), patch.object(vendor, 'LOCK_DB', locks),
+                      patch.object(vendor, 'HISTORY', base/'history'), patch.object(vendor, 'paths', return_value=files),
+                      patch.object(jobs.bridge, 'run') as command, patch.object(jobs.bridge, 'edit_config') as edit,
+                      patch.object(vendor, 'verify_ssh'), patch('ssh_sessions.terminate_ssh_sessions'),
+                      patch('ssh_access.shadow_hash', return_value='!example'), patch.object(vendor.subprocess, 'run') as getent,
+                      patch.object(vendor, 'config_rows', return_value=({}, set(), {'panel.1'}))):
+                    getent.return_value.returncode = 2
+                    for action in ('create', 'delete', 'renew', 'lock', 'unlock'):
+                        with self.assertRaises(ValueError):
+                            menu.account(action, proto, ['panel.1', 'example', '1', '1', '0', ''], {}, now)
+                    command.assert_not_called()
+                    edit.assert_not_called()
+                    row = vendor.create(name, proto, 'example', 1, 1, 0, 0, set(), now)
+                    vendor.change('lock', name, row, False, now)
+                    vendor.change('unlock', name, row, True, now)
+                    renewed = vendor.change('renew', name, row, False, now, days=2)
+                    self.assertEqual(renewed, (proto, '2027-01-02', row[2]))
+                    vendor.change('delete', name, renewed, False, now)
+                    self.assertEqual(files[0].read_text(), neighbours)
+                    self.assertEqual(locks.read_text(), '#vmess\n#vless\n#trojan\n')
+                    if proto == 'ssh':
+                        self.assertEqual(command.call_args.args[0], ['userdel', name])
+                    else:
+                        self.assertEqual([c.args[1] for c in edit.call_args_list], [name]*5)
+
+    def test_literal_names_in_manual_menu_and_panel(self):
+        import hybrid_menu as menu
+        import vendor_local_adapter as adapter
+        import subprocess
+        now = dt.datetime.now(dt.timezone.utc)
+        for proto in ('ssh', 'vless', 'vmess', 'trojan'):
+            name, other = 'andi.utama-1', 'andixutama-1'
+            row = (proto, '2030-01-01', 'example')
+            with (patch.object(vendor, 'config_rows', side_effect=[({}, set(), set()), ({name:row}, set(), set()),
+                  ({name:row,other:row}, set(), set()), ({other:row}, set(), set())]),
+                  patch.object(vendor, 'create', return_value=row) as create,
+                  patch.object(vendor, 'change', return_value=None) as change):
+                values = [name, 'example', '1', '2', '0', '']
+                menu.account('create', proto, values, {}, now)
+                menu.account('delete', proto, values, {}, now)
+                self.assertEqual(create.call_args.args[0], name)
+                self.assertEqual(change.call_args.args[1], name)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                suffix = {'ssh':'SSH','vless':'VL','vmess':'VM','trojan':'TR'}[proto]
+                self.assertEqual(occupied_suffixes(proto, name, root, reserved=[name+suffix+'001',other+suffix+'002']), {'001'})
+                if proto == 'ssh':
+                    source = adapter.prepare_create(proto, (PROJECT/'vendor-engine/create_ssh.sh').read_bytes(), '127.0.0.1', used_suffixes=set())
+                    stmt = next(l for l in source.splitlines() if l.startswith('sed -i "/^#ssh#'))
+                    path = root/'db'
+                    path.write_text(f'#ssh# {name} row\n#ssh# {other} row\n#ssh# {name}-2 row\n')
+                    subprocess.run(['bash','-c','Login=$1\n'+stmt.replace('/etc/ssh/.ssh.db', '"$2"'), 'test', name, str(path)],check=True)
+                    self.assertEqual(path.read_text(), f'#ssh# {other} row\n#ssh# {name}-2 row\n')
+                    continue
+                config, locks = root/'config.json', root/'.lock.db'
+                locks.write_text('#vmess\n#vless\n#trojan\n')
+                rows = {n:vendor.blocks_for(n, proto, row[1], str(uuid.uuid4())) for n in (name, other, name+'-2')}
+                original = ''.join('#'+a+'\n'+''.join(b['marker']+b['entry'] for blocks in rows.values() for b in blocks if b['anchor']=='#'+a) for a in profile.ANCHORS)
+                config.write_text(original)
+                for action in ('lock','unlock'):
+                    source, _ = adapter._engine(action, PROJECT/'vendor-engine')
+                    source = source.replace('/etc/xray', str(root)).replace('systemctl restart xray','true')
+                    subprocess.run(['bash','-s','--',name,proto],input=source,text=True,check=True,capture_output=True)
+                    expected = original
+                    if action == 'lock':
+                        for block in rows[name]:
+                            expected = expected.replace(block['marker']+block['entry'], '')
+                    self.assertEqual(config.read_text(), expected)
+                    self.assertEqual(len(vendor.split_config(config.read_bytes())[1]), 2 if action=='lock' else 3)
+
+    def test_patch_from_recent_public_releases(self):
+        for version in ('v1.3.12', 'v1.3.13'):
+            with self.subTest(version=version):
+                self.check_archive_upgrade(version, True)
+
     def test_hybrid_selects_both_reviewed_groups_and_rejects_unknown_versions(self):
         import hybrid_install as installer
         expected = {b'3.3.3': ('c991dc07', 'fce16c62'), b'3.3.5': ('8abc1985', 'ef970602'),
@@ -126,6 +214,9 @@ class HybridTests(unittest.TestCase):
                 self.assertEqual(bridge.server_resources(None, proc), {})
 
     def test_native_trial_names_never_expand_panel_snapshot_scope(self):
+        for requested in ('Trial-', 'Trial-andi'):
+            with self.assertRaises(ValueError):
+                occupied_suffixes('vmess', requested, PROJECT / 'vendor-engine')
         from recovery_guard import validate_snapshot
         account = dict(protocol='ssh', username='Trial-7ZX1', data={'password': '1'})
         with self.assertRaisesRegex(ValueError, 'SNAPSHOT_INVALID'):

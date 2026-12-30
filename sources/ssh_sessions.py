@@ -37,7 +37,7 @@ def parse_sessions(processes, sockets, usernames):
         if not match:
             continue
         pid, command = int(match[1]), match[3]
-        owner = re.fullmatch(r'sshd: ([A-Za-z0-9_]{3,32})(?: \[priv\]|@.*)', command)
+        owner = re.fullmatch(r'sshd: (' + NAME + r')(?: \[priv\]|@.*)', command)
         if owner and owner[1] in usernames:
             owners[pid] = owner[1]
     # OpenSSH may expose the accepted socket on the privileged parent process.
@@ -72,7 +72,7 @@ def observe_sessions(usernames):
     return parse_sessions(processes, sockets, usernames)
 
 
-NAME = r'(?:[A-Za-z0-9_]{3,32}|Trial-[X-Z0-9]{4})'
+NAME = r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}'
 OWNER = re.compile(r'(?:sshd|sshd-session): (' + NAME + r')(?: \[priv\]|@.*)')
 DAEMON = re.compile(r'(?:/\S*/)?(dropbear|sshd)(?:\s|$)')
 

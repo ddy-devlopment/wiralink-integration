@@ -228,7 +228,7 @@ def script(name, raw):
         start = 231 if name == 'lock-xray' else 234
         return head + part(1, 196) + commit(name.split('-')[0]) + part(start, start+7)
     if name in ('change-ip-xray', 'change-quota-xray'):
-        prompt = head + part(1, 190) + '[[ $user =~ ^[A-Za-z0-9_-]+$ ]] || wl_back\n' + part(199, 200)
+        prompt = head + part(1, 190) + '[[ $user =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}$ ]] || wl_back\n' + part(199, 200)
         if name == 'change-ip-xray':
             return prompt + part(202, 229) + commit('ip', ip='$new_iplimit') + part(233)
         return prompt + part(202, 230) + commit('quota', quota='$new_quota') + part(235)
@@ -280,6 +280,7 @@ if __name__ == '__main__':
     except Exception as error:
         code = str(error) if re.fullmatch(r'HYBRID_[A-Z_]+', str(error)) else 'HYBRID_UNCONFIRMED'
         reason = {'HYBRID_NOT_VENDOR': 'Akun tidak ditemukan di akun manual. Akun panel dikelola lewat panel.',
+                  'HYBRID_USERNAME': 'Gunakan 3–32 karakter: huruf, angka, _, titik atau tanda hubung. Awali dengan huruf, angka atau _.',
                   'HYBRID_NAME_RESERVED': 'Username sudah terpakai.', 'HYBRID_INPUT': 'Periksa angka yang dimasukkan.'}
         print(reason.get(code, 'Periksa status akun atau layanan sebelum mencoba lagi.'), code, file=sys.stderr)
         raise SystemExit(1)

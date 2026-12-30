@@ -616,7 +616,7 @@ def preflight(request, account_path):
         request = dict(request, targetExpiresAt=activation_validity.receipt(request, now)['expiresAt'])
     protocol, username = request['protocol'], request['username']
     if action == 'create':
-        require(account is None and re.fullmatch(r'[A-Za-z0-9_]{3,20}', username))
+        require(account is None and re.fullmatch(r'(?!Trial-)[A-Za-z0-9_][A-Za-z0-9_.-]{2,19}', username))
         from quota_reset import initial_progress, prepare_create
         initial_progress(request)
         prepare_create(request, account_path, POLICY)
@@ -912,7 +912,7 @@ def execute_account(request, account_path, target_restriction=None, *, used_suff
         save(account_path, account)
         return {'status': 'success', 'verified': True, 'access': 'repair', 'providerExpiryDate': account['expiry']}
     if action == 'create':
-        require(account is None and re.fullmatch(r'[A-Za-z0-9_]{3,20}', username))
+        require(account is None and re.fullmatch(r'(?!Trial-)[A-Za-z0-9_][A-Za-z0-9_.-]{2,19}', username))
         from quota_reset import initial_progress, prepare_create, initialize_create
         progress = initial_progress(request)
         quota_create = prepare_create(request, account_path, POLICY)
@@ -1372,7 +1372,7 @@ def main():
         require(backup['identity']['nodeId'] == request['nodeId'])
         return backup
     if request.get('action') == 'capabilities':
-        return {'status': 'success', 'version': 1, 'absoluteExpiry': True, 'activationValidity': True, 'quotaPolicyVersion': 2, 'quotaSwitch': True, 'exactUserDelete': True, 'receiptLookup': True, 'credentialStdin': True, 'observation': True, 'recoverySnapshot': True, 'automaticCleanup': False}
+        return {'status': 'success', 'version': 1, 'extendedNames': True, 'absoluteExpiry': True, 'activationValidity': True, 'quotaPolicyVersion': 2, 'quotaSwitch': True, 'exactUserDelete': True, 'receiptLookup': True, 'credentialStdin': True, 'observation': True, 'recoverySnapshot': True, 'automaticCleanup': False}
     if request.get('action') == 'dispatchPolicy':
         # Read-only readiness evidence; never include credentials or account state.
         with mutation_lock():
@@ -1386,9 +1386,10 @@ def main():
             legacy_writer_guard(STATE)
             actions = [action for action in ('create', 'renew', 'repair', 'revoke', 'suspend', 'resume')
                        if action in policy.get('allowedActions', [])]
-            extra = {'connectionDomain': connection_domain(), 'registrationUpdate': True, 'revocationCheck': True}
+            extra = {'connectionDomain': connection_domain(), 'registrationUpdate': True, 'revocationCheck': True, 'extendedNames': True}
             if policy.get('hybrid') and 'cleanup' in policy.get('allowedActions', []):
                 extra['expiryCleanup'] = True
+                extra['cleanupV2'] = True
             if 'unlock_ip' in policy.get('allowedActions', []):
                 extra['unlockIp'] = True
             if 'reconcileQuota' in policy.get('allowedActions', []):
@@ -1430,7 +1431,7 @@ def main():
         receipt = json.loads(path.read_text())
         return receipt['result'] if receipt['status'] == 'succeeded' else {'status': 'needs_reconciliation'}
     if request.get('action') in ['observe', 'snapshot']:
-        require(request.get('protocol') in MARKERS and re.fullmatch(r'[A-Za-z0-9_]{3,32}', request.get('username', '')))
+        require(request.get('protocol') in MARKERS and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', request.get('username', '')))
         require(re.fullmatch(r'[A-Za-z0-9_-]{1,100}', request.get('entitlementId', '')))
         account_path = STATE / ('account-' + request['entitlementId'] + '.json')
         account = json.loads(account_path.read_text()) if account_path.exists() else request.get('snapshot')
@@ -1531,7 +1532,7 @@ def main():
     require(request.get('protocol') in MARKERS)
     for key in ['commandId', 'entitlementId']:
         require(re.fullmatch(r'[A-Za-z0-9_-]{1,100}', request[key]))
-    require(re.fullmatch(r'[A-Za-z0-9_]{3,32}', request['username']))
+    require(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', request['username']))
     # New bridge builds are read-only unless this exact machine is explicitly
     # enrolled. The old production bridge is never updated by lab tooling.
     policy = json.loads(POLICY.read_text()) if POLICY.exists() else {}
@@ -1539,6 +1540,15 @@ def main():
     from node_identity import validate
     validate(policy, Path('/etc/machine-id').read_text().strip())
     require(not policy.get('usernamePrefix') or request['username'].startswith(policy['usernamePrefix']))
+    if request['action'] == 'checkCleanup':
+        # A separate read request can never fall through to a deletion, even on old nodes.
+        from expired_cleanup import cleanup
+        with mutation_lock():
+            require('cleanup' in policy.get('allowedActions', []))
+            cleanup(sys.modules[__name__], dict(request, action='cleanup'), verify_only=True)
+            return dict(status='success', verified=True, action='checkCleanup', commandId=request['commandId'],
+                        entitlementId=request['entitlementId'], nodeId=request['nodeId'], installationId=request['installationId'],
+                        restrictionGeneration=request['restrictionGeneration'])
     require(request['action'] in policy.get('allowedActions', []) or (request['action']=='replacement-restore' and 'recovery' in request and policy.get('panelRecoveryEnabled') is True))
     if policy.get('vendorManifest'):
         verify_vendor_manifest(Path(policy['vendorManifest']))

@@ -134,6 +134,9 @@ def prepare_create(protocol, source, ip, *, used_suffixes):
         removed.update(range(first - 1, last))
     prepared = ''.join(line for index, line in enumerate(lines) if index not in removed)
     if protocol == 'ssh':
+        # A dot is literal in a login. Compare complete fields, never a regex prefix.
+        prepared = prepared.replace('egrep "^$Login" /etc/passwd', 'grep -F -x "$Login" < <(cut -d: -f1 /etc/passwd)')
+        prepared = prepared.replace('^#ssh# $Login/d', r'^#ssh# ${Login//./[.]} /d')
         discovery = ('IP=$(curl -s -f --connect-timeout 5 ipv4.icanhazip.com 2>/dev/null)\n'
                      'if [[ -z "$IP" || ! "$IP" =~ ^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$ ]]; then\n'
                      '    IP=$(cat /usr/bin/.ipvps 2>/dev/null)\nfi\n')
@@ -167,7 +170,7 @@ def run_create(protocol, username, *, days, ip_limit, ip, used_suffixes, passwor
     environment, exception text or an output interpolation performed here.
     """
     _require(isinstance(protocol, str) and protocol in CREATE_SHA256, 'VENDOR_PROTOCOL_INVALID')
-    _require(isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]{3,20}', username),
+    _require(isinstance(username, str) and re.fullmatch(r'(?!Trial-)[A-Za-z0-9_][A-Za-z0-9_.-]{2,19}', username),
              'VENDOR_USERNAME_INVALID')
     _require(type(days) is int and 1 <= days <= 366 and
              type(ip_limit) is int and 1 <= ip_limit <= 2147483647 and
@@ -218,7 +221,16 @@ def _engine(action, directory):
     if action == 'unlock':
         _require(source.count(b' $user/d') == 3, 'VENDOR_ENGINE_INCOMPATIBLE')
         source = source.replace(b' $user/d', b' $user /d')
-    return source.decode('utf-8'), digest
+    # Keep literal names in inserts. Only grep/sed selectors need regex quoting.
+    text = source.decode('utf-8').replace('user="$1"', 'user="$1"\nselector=${user//./[.]}')
+    for marker in ('###', '#&', '#!'):
+        text = text.replace(f'grep -qwE "^{marker} $user"', f'grep -qE "^{marker} $selector "')
+        text = text.replace(f'grep -wE "^{marker} $user"', f'grep -E "^{marker} $selector "')
+        text = text.replace(f'sed -i "/^{marker} $user ', f'sed -i "/^{marker} $selector ')
+    text = text.replace('grep -wE "${user}"', 'grep -E "^[^ ]+ $selector "')
+    text = text.replace('grep -i -w -q "$user"', 'grep -iqE "^[^ ]+ $selector "')
+    text = text.replace('"${user}"', '"${selector}"')
+    return text, digest
 
 
 def _snapshot(account):

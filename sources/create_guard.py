@@ -7,7 +7,7 @@ import subprocess
 def occupied_suffixes(protocol, username, root=Path('/'), *, reserved=()):
     """Collect only the numbers Newbie must redraw, under the shared writer lock."""
     suffix = {'ssh': 'SSH', 'vmess': 'VM', 'vless': 'VL', 'trojan': 'TR'}[protocol]
-    if not re.fullmatch(r'[A-Za-z0-9_]{3,20}', username):
+    if not re.fullmatch(r'(?!Trial-)[A-Za-z0-9_][A-Za-z0-9_.-]{2,19}', username):
         raise ValueError('CREATE_NAMESPACE_INVALID')
     # The vendor SSH engine checks passwd and removes DB rows by prefix.
     pattern = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(username + suffix) + r'([0-9]{3})'

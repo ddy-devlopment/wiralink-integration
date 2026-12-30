@@ -47,7 +47,7 @@ def validate(inventory, accounts):
         require(isinstance(identity, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', identity), 'IDENTITY')
         require(isinstance(entry, dict), 'FORMAT')
         protocol, username = entry.get('protocol'), entry.get('username')
-        require(protocol in PROTOCOLS and isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]{3,32}', username), 'IDENTITY')
+        require(protocol in PROTOCOLS and isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', username), 'IDENTITY')
         require(username not in names, 'NAME_REUSED')
         names.add(username)
         require(entry.get('state') in ('managed', 'retired_fixture', 'retained_unknown'), 'STATE')

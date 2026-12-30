@@ -30,8 +30,9 @@ def fields(entry):
 def validate_snapshot(account, *, local_trial=False):
     check(isinstance(account, dict), 'SNAPSHOT_INCOMPLETE')
     protocol, username = account.get('protocol'), account.get('username')
-    pattern = r'Trial-[X-Z0-9]{4}' if local_trial and protocol == 'ssh' else r'[A-Za-z0-9_]{3,32}'
+    pattern = r'Trial-[X-Z0-9]{4}' if local_trial and protocol == 'ssh' else r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}'
     check(protocol in MARKERS and isinstance(username, str) and re.fullmatch(pattern, username), 'SNAPSHOT_INVALID')
+    check(local_trial or not username.startswith('Trial-'), 'SNAPSHOT_INVALID')
     data = account.get('data', {})
     secret = data.get('password' if protocol == 'ssh' else 'uuid')
     check(isinstance(secret, str) and 0 < len(secret) <= 128 and not any(c in secret for c in '\r\n\x00:'), 'SNAPSHOT_INCOMPLETE')

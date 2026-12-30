@@ -48,7 +48,7 @@ def enrolled(policy, state):
         account = json.loads(path.read_text())
         bridge.require(isinstance(account, dict) and account.get('protocol') == 'ssh')
         username = account.get('username')
-        bridge.require(isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]{3,32}', username)
+        bridge.require(isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', username)
                        and username not in names)
         names.add(username)
         accounts.append((identity, path, account))

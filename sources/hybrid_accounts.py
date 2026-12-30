@@ -18,7 +18,7 @@ from vendor_job_ownership import managed_names
 XRAY = {'vmess': ('vmess', 'vmessgrpc', 'vmesshttpupgrade', 'vmesxhttp'),
         'vless': ('vless', 'vlessgrpc', 'vlesshttpupgrade', 'vlessxhttp'),
         'trojan': ('trojanws', 'trojangrpc', 'trojanhttpupgrade', 'trojanxhttp')}
-NAME = re.compile(r'[A-Za-z0-9_]{3,32}|Trial-(?:[X-Z0-9]{4}|(?:VM|VL|TR)[0-9]{3})')
+NAME = re.compile(r'(?!Trial-)[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}|Trial-(?:[X-Z0-9]{4}|(?:VM|VL|TR)[0-9]{3})')
 WIB = dt.timezone(dt.timedelta(hours=7))
 ROOT = Path('/root/wiralink-vpn')
 LOCK_DB = Path('/etc/xray/.lock.db')
@@ -126,7 +126,7 @@ def verify_ssh(name, password):
 def legacy_ssh(name, passwd, shadow):
     """Evidence for leaving an old VPN login alone, never for operating on it."""
     user = passwd.get(name)
-    if not (user and re.fullmatch(r'[A-Za-z0-9_]{3,20}SSH[0-9]{3}', name)
+    if not (user and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,19}SSH[0-9]{3}', name)
             and len(user) == 7 and 1000 <= int(user[2]) < 65534 and int(user[3]) >= 1000
             and user[4:] == ['', '/home/' + name, '/bin/false'] and shadow[7].isdigit()
             and re.fullmatch(r'!?\$6\$[A-Za-z0-9./]{1,16}\$[A-Za-z0-9./]{86}', shadow[1])
@@ -182,7 +182,7 @@ def inventory(config, policy=None, state=None, *, verify_passwords=True, retaine
                 continue
             # Old vendor backups can include expired recovery rows without an OS user.
             if (proto == 'ssh' and len(fields) == 8 and fields[0] == '#ssh#'
-                    and re.fullmatch('[A-Za-z0-9_]{1,32}', fields[1]) and fields[3] == '0' and fields[4].isdigit()
+                    and re.fullmatch('[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}', fields[1]) and fields[3] == '0' and fields[4].isdigit()
                     and fields[1] not in passwd.keys() | shadow.keys() | rows.keys() | reserved):
                 date = dt.datetime.strptime(' '.join(fields[5:]).replace(',', ''), '%d %b %Y').date()
                 check(date <= dt.datetime.now(dt.timezone.utc).date(), 'SSH_INCOMPLETE')

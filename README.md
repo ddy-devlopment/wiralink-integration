@@ -4,6 +4,10 @@ Installer integrasi panel untuk **VPS dengan vendor VPN yang kompatibel**, koson
 Repo ini terpisah dari aplikasi panel/PPOB. Paket hanya berisi source integrasi,
 enam engine vendor yang dipin hash, dan template pengaturan.
 
+**v1.3.14 · Nama akun dan penghapusan setelah pencabutan.** Gunakan Panel v1.5.22 terlebih dahulu. SSH, VMess, VLESS dan Trojan menerima huruf, angka, `_`, titik dan tanda hubung. Karakter pertama harus huruf, angka atau `_`. Panjang nama manual 3–32 karakter, panel 3–20 sebelum akhiran server. Awalan `Trial-` khusus sistem. Menu Hybrid hanya mengubah akun manual yang terverifikasi.
+
+Panel dapat memeriksa kelayakan penghapusan dengan `checkCleanup`. Pemeriksaan diulang di bawah kunci tulis saat penghapusan. Akun yang sudah dicabut permanen dapat dihapus sebelum kedaluwarsa bila identitas, catatan, penguncian dan pemeriksaan sesi cocok. Akun berbayar yang kedaluwarsa normal menunggu lewat 30 hari. Kunci luar atau perintah belum pasti memerlukan pemeriksaan. Jangan membuka kunci untuk memaksa penghapusan. Upgrade sendiri tidak menghapus akun.
+
 **v1.3.13 · Registrasi IP dan bukti pencabutan.** Panel v1.5.21 dapat memperbarui IP mesin yang sama setelah verifikasi identitas. Periksa koneksi di alamat lama dahulu, gunakan Maintenance saat menyimpan alamat baru, lalu periksa ulang sebelum mengaktifkan penjualan. Untuk akun yang dicabut, Integration membedakan kunci milik sendiri, kunci luar dan akses yang masih terbuka. Tindakan korektif memerlukan keputusan admin dan pemeriksaan ulang. Upgrade tidak mencabut akses atau membuka kunci akun.
 
 **v1.3.12 · Satu installer Hybrid untuk Newbie 3.3.3, 3.3.5 dan 3.3.7.** Installer membaca versi lokal dan memeriksa isi skrip sebelum memasang pengendali WiraLink. Pemeriksaan masa aktif tiap menit kini langsung lewat WiraLink. Jika pembaruan vendor menimpa `xp`, jadwal ini tidak menjalankan skrip penggantinya. Jadwal pembaruan sertifikat ACME standar yang dikenali tetap aktif.
@@ -28,7 +32,7 @@ Pasang vendor kompatibel terlebih dahulu. Jika ada akun lama, verifikasi backup 
 (
   set -eu
   cd /root
-  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.13
+  url=https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.14
   curl -fsSL --proto '=https' "$url/install.sh" -o wiralink-install.sh
   curl -fsSL --proto '=https' "$url/SHA256SUMS" | awk '$2=="install.sh" {print $1 "  wiralink-install.sh"}' | sha256sum --check -
   bash /root/wiralink-install.sh quickstart --ensure-deps --hybrid
@@ -54,17 +58,17 @@ Sesudah `activated`, cocokkan **Node ID** dan **fingerprint SSH server ED25519**
 
 ## Pembaruan
 
-Gunakan instalasi asli v1.2.0 atau v1.3.0–v1.3.12 dengan manifest yang dikenali dan identitas panel yang sesuai. Pembaruan Integration mempertahankan versi vendor. Jika muncul `VENDOR_VERSION_CHANGED`, periksa perubahan vendor, jadwal dan konfigurasi proxy sebelum melanjutkan. Jangan mengganti hash secara otomatis atau memasang ulang di atas data lama.
+Gunakan instalasi asli v1.2.0 atau v1.3.0–v1.3.13 dengan manifest yang dikenali dan identitas panel yang sesuai. Pembaruan Integration mempertahankan versi vendor. Jika muncul `VENDOR_VERSION_CHANGED`, periksa perubahan vendor, jadwal dan konfigurasi proxy sebelum melanjutkan. Jangan mengganti hash secara otomatis atau memasang ulang di atas data lama.
 Untuk node Hybrid kandidat `v130b3` dan `v130b6`, installer memeriksa manifest sumber, bukti aktivasi dan file vendor. `v130b3` mendapat sembilan perintah tambahan untuk menu asli; `v130b6` sudah memilikinya. Mode Hybrid dan salinan asli tetap dipertahankan.
 Pastikan Maintenance aktif, worker VPN/observasi mati, tidak ada pekerjaan tertunda,
-dan backup sudah diverifikasi. Unduh [install.sh v1.3.13](https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.13/install.sh) sebagai `/root/wiralink-1313.sh`,
+dan backup sudah diverifikasi. Unduh [install.sh v1.3.14](https://github.com/ddy-devlopment/wiralink-integration/releases/download/v1.3.14/install.sh) sebagai `/root/wiralink-1314.sh`,
 cocokkan SHA-256 dengan catatan rilis. Gunakan Node ID dari instalasi di VPS ini.
 
 ```bash
-bash /root/wiralink-1313.sh check-upgrade --node-id UUID_NODE --json
+bash /root/wiralink-1314.sh check-upgrade --node-id UUID_NODE --json
 ```
 
-Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-1313.sh upgrade --node-id UUID_NODE --json`.
+Hanya jika hasilnya `upgrade-available`, jalankan `bash /root/wiralink-1314.sh upgrade --node-id UUID_NODE --json`.
 Untuk mematikan auto-lock IP Xray pada Hybrid lama, tambahkan `--no-xray-ip-lock` pada kedua perintah. Jika sudah mati, tidak perlu opsi tambahan. Tambahkan `--hybrid` pada keduanya hanya bila ingin mengubah mode ke Hybrid.
 Installer menyimpan salinan file yang diganti ke direktori privat `before-v130-*` dalam folder staging. Data akun, periode kuota, riwayat dan mesin vendor tetap dipertahankan. Jika ada modifikasi lokal, periksa perbedaannya terlebih dahulu.
 Periksa lagi dengan `check-upgrade`: hasil harus `already-current`. Cek koneksi dan backup
@@ -151,7 +155,7 @@ raw engine bukan entrypoint pengguna. Lihat `THIRD_PARTY.md`.
 
 ```sh
 python3 tools/audit.py
-python3 tools/build.py --repository ddy-devlopment/wiralink-integration --output dist/v1.3.13
+python3 tools/build.py --repository ddy-devlopment/wiralink-integration --output dist/v1.3.14
 ```
 
 Hasil di `dist/`: archive content-addressed, checksum archive/manifest,

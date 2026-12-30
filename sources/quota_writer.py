@@ -23,7 +23,7 @@ from node_identity import require_runtime
 
 def legacy_source(source, usernames):
     """Exclude enrolled users at both vendor loops; fail on vendor layout drift."""
-    if any(not re.fullmatch(r'[A-Za-z0-9_]{3,32}', name) for name in usernames):
+    if any(not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', name) for name in usernames):
         raise ValueError('QUOTA_ENROLLMENT_INVALID')
     loop = '  for user in "${data[@]}"; do'
     if source.count(loop) != 2:
@@ -43,7 +43,7 @@ def enrolled(policy, state):
         # Enrollment binds an exact entitlement -> stored vendor username. A
         # human-facing name prefix is neither identity nor mutation authority.
         if (not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', identity)
-                or not isinstance(username, str) or not re.fullmatch(r'[A-Za-z0-9_]{3,32}', username)
+                or not isinstance(username, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', username)
                 or username in names):
             raise ValueError('QUOTA_ENROLLMENT_INVALID')
         names.add(username)

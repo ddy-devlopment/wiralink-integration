@@ -77,7 +77,7 @@ def enrolled(policy, state):
         bridge.require(path.is_file() and not path.is_symlink())
         account = json.loads(path.read_text())
         name, protocol = account.get('username'), account.get('protocol')
-        bridge.require(protocol in PROTOCOLS and isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_]{3,32}', name) and name not in names)
+        bridge.require(protocol in PROTOCOLS and isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', name) and name not in names)
         identities.add(identity)
         names.add(name)
         result.append((identity, path, account))

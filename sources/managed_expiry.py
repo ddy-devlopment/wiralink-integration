@@ -15,7 +15,7 @@ import managed_expiry_inventory as inventory
 from node_identity import require_runtime
 
 XP_SHA256 = '2d276e2d6234314eed4793ae732ee0a4390451bc518a58f9c55b945d16631b7f'
-NAME = re.compile(r'[A-Za-z0-9_]{3,32}')
+NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}')
 IDENTITY = re.compile(r'[A-Za-z0-9_-]{1,100}')
 PROTOCOLS = ('ssh', 'vmess', 'vless', 'trojan')
 XRAY_LOOP = 'for user in "${data[@]}"; do'
@@ -97,7 +97,7 @@ def verify_retired_absence(account, config, root=Path('/')):
     from recovery_guard import guard, validate_snapshot
     protocol, username, secret = validate_snapshot(account)
     require(guard(account, config, root=root) == 'absent', 'RETIRED_IDENTITY_PRESENT')
-    token = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(username) + r'(?![A-Za-z0-9_])')
+    token = re.compile(r'(?<![A-Za-z0-9_.-])' + re.escape(username) + r'(?![A-Za-z0-9_.-])')
     require(not token.search(read_record(config).decode()), 'RETIRED_IDENTITY_PRESENT')
     for database in ('passwd', 'shadow', 'group'):
         text = read_record(root / 'etc' / database).decode()
@@ -126,7 +126,7 @@ def validate_vendor_names(config, shadow, managed):
     for line in config.read_text().splitlines():
         fields = line.split()
         if fields and fields[0] in ('###', '#&', '#!'):
-            require(len(fields) == 3 and NAME.fullmatch(fields[1]), 'VENDOR_NAME_UNSAFE')
+            require(len(fields) == 3 and re.fullmatch(r'[A-Za-z0-9_]{3,32}', fields[1]), 'VENDOR_NAME_UNSAFE')
     for line in shadow.read_text().splitlines():
         fields = line.split(':')
         require(len(fields) == 9, 'SHADOW_INVALID')

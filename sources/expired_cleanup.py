@@ -127,26 +127,30 @@ def confirm_ssh(bridge, eid, command, *, following_revoke=False, verify_only=Fal
 def eligible(req, account, lock, now):
     deadline = instant(req['expiresAt'])
     actual = instant(account['entitlementExpiresAt'])
-    require(deadline <= now and req['restrictionGeneration'] == lock['generation'] and lock['generation']
+    mode = req.get('cleanupMode')
+    require(mode in (None, 'revoked', 'expired') and (deadline <= now or mode == 'revoked'))
+    require(req['restrictionGeneration'] == lock['generation'] and lock['generation']
             and lock['phase'] == 'confirmed' and lock['status'] == 'locked' and instant(lock['expiresAt']) == actual)
+    reasons = active_reasons(lock)
     if terminal(lock):
-        require(account['access'] == 'revoke' and lock['reason'] == 'revoke' and
-                active_reasons(lock) in ({'revoke'}, {'expiry', 'revoke'}))
+        require(mode != 'expired' and account['access'] == 'revoke' and lock['reason'] == 'revoke' and 'revoke' in reasons)
+        require(mode == 'revoked' or reasons <= {'revoke','expiry'})
     else:
-        require(account['access'] == 'expired' and lock['reason'] == 'expiry' and active_reasons(lock) == {'expiry'})
+        require(mode != 'revoked' and account['access'] == 'expired' and lock['reason'] == 'expiry' and 'expiry' in reasons)
+        require(reasons <= ({'expiry','quota','ip_limit'} if mode == 'expired' else {'expiry'}))
     if req['category'] == 'trial':
         start = instant(account['activatedAt'])
         require(terminal(lock) and start < deadline <= actual and actual == start + dt.timedelta(days=1))
     else:
         require(deadline == actual and (req['category'] == 'free' or
-                (req['category'] == 'paid' and now > actual + dt.timedelta(days=30))))
+                (req['category'] == 'paid' and (mode == 'revoked' or now > actual + dt.timedelta(days=30)))))
 
 
 def cleanup(bridge, req, *, verify_only=False):
     policy = policy_for(bridge)
     state = bridge.STATE
     eid, command = enrollment.request_identity(req)
-    require(set(req) == {'version','action','commandId','entitlementId','protocol','username','category',
+    require(set(req) - {'cleanupMode'} == {'version','action','commandId','entitlementId','protocol','username','category',
                          'nodeId','installationId','restrictionGeneration','expiresAt'} and
             req['action'] == 'cleanup' and req['version'] == 1 and req['nodeId'] == policy['nodeId'] and
             req['installationId'] == policy['installationId'] and 'revoke' in policy['allowedActions'] and
@@ -155,7 +159,7 @@ def cleanup(bridge, req, *, verify_only=False):
     digest = enrollment.request_hash(req)
     if os.path.lexists(receipt):
         previous = read(receipt)
-        require(previous['hash'] == digest and previous['status'] == 'succeeded')
+        require(not verify_only and previous['hash'] == digest and previous['status'] == 'succeeded')
         return previous['result']
     require(enrollment.check_mutation(policy, state, bridge._LOCK_FD, req))
     require(all(read(p)['status'] == 'succeeded' for p in state.glob('command-*.json')))
@@ -172,7 +176,7 @@ def cleanup(bridge, req, *, verify_only=False):
     token = '#ssh#' if ssh else '###'
     require(len(matches) == 1 and matches[0][:4] == [token, name, *([secret, account['expiry']] if ssh else [account['expiry'], secret])])
     # Refuse ambiguous ownership before removing anything; never edit other account history.
-    word = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])')
+    word = re.compile(r'(?<![A-Za-z0-9_.-])' + re.escape(name) + r'(?![A-Za-z0-9_.-])')
     require(not word.search(bridge.CONFIG.read_text()))
     for source in [vendor.LOCK_DB, vendor.HISTORY, *(vendor.paths(p, name)[0] for p in bridge.MARKERS)]:
         if not os.path.lexists(source):
