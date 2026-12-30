@@ -1279,6 +1279,67 @@ def connection_domain():
     return None
 
 
+def update_registration(paths, request, machine, local):
+    from node_identity import validate
+    host = request['host']
+    require(host in local and request['machineId'] == machine)
+    records = []
+    for path in paths:
+        parent = path.parent.stat()
+        require(path.parent.resolve() == path.parent and parent.st_uid == 0 and not parent.st_mode & 0o022)
+        info = path.lstat()
+        require(path.is_file() and not path.is_symlink() and info.st_nlink == 1 and info.st_uid == 0 and not info.st_mode & 0o022)
+        data = json.loads(path.read_text())
+        require(data['nodeId'] == request['nodeId'] and data['host'] in (host, request['previousHost']))
+        for key in ('machineId', 'installationId'):
+            require(data.get(key, request[key]) == request[key])
+        records.append(data)
+    installation, policy = records[-2:]
+    require(policy['mutations'] is True and 'replacementSelection' not in policy)
+    require(all(installation[k] == policy[k] == request[k] for k in ('machineId', 'installationId')))
+    validate(policy, machine)
+    validate(dict(policy, host=host), machine)
+    # Policy is the commit point. A retry can finish a partial settings update.
+    for path, data in zip(paths, records):
+        if data['host'] != host:
+            save(path, dict(data, host=host))
+        require(json.loads(path.read_text()) == dict(data, host=host))
+
+
+def revocation_evidence(account, snapshot, result):
+    protocol, name, credential = validate_snapshot(account)
+    require((protocol, name, credential) == validate_snapshot(snapshot))
+    confirmed = result.get('restrictionPhase') == 'confirmed' and 'revoke' in result['restrictions']
+    if confirmed and result['access'] == 'locked' and result.get('recovery') == 'complete':
+        if protocol == 'ssh' and result['present'] and result['expiry'] == account['expiry'] and owned_lock(account):
+            return 'owned_lock'
+        if protocol != 'ssh' and not result['present'] and account.get('vendorLockOwned') is True:
+            require(len(vendor_lock_row(account)[2]) == 1 and guard(account, CONFIG, allow_locked=True) == 'absent')
+            return 'owned_lock'
+    if result['access'] == 'locked_unknown' and not result['present'] and protocol != 'ssh' and not account.get('vendorLockOwned'):
+        if confirmed:
+            require(len(vendor_lock_row(account)[2]) == 1 and guard(account, CONFIG, allow_locked=True) == 'absent')
+            return 'external_lock_absent'
+    if not result['present'] or result['access'] not in ('normal', 'locked') or result.get('recovery') != 'complete':
+        return None
+    require(guard(account, CONFIG) == 'present' and result['expiry'] == account['expiry'])
+    if protocol == 'ssh':
+        require(result['expiry'] > dt.datetime.now(WIB).date().isoformat() and not shadow_hash(name).startswith(('!', '*')))
+    else:
+        config = json.loads('\n'.join(s for s in CONFIG.read_text().splitlines() if not s.lstrip().startswith(('#', '//'))))
+        key = 'password' if protocol == 'trojan' else 'id'
+        tags = [i.get('tag') for i in config['inbounds'] if i.get('protocol') == protocol and any(
+            c.get('email') == name and c.get(key) == credential for c in i['settings']['clients'])]
+        require(0 < len(tags) == len(account['blocks']) == len(set(tags)) <= 12)
+        for tag in tags:
+            require(isinstance(tag, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', tag))
+            output = subprocess.run(['/usr/local/bin/xray','api','inbounduser','--server=127.0.0.1:10000','-tag='+tag,'-email='+name],
+                                    capture_output=True, timeout=3, check=True)
+            users = json.loads(output.stdout)['users']
+            require(len(users) == 1 and users[0]['email'] == name and users[0]['account'][key] == credential)
+    return 'open'
+
+
 def main():
     os.umask(0o077)
     require(os.geteuid() == 0)
@@ -1286,6 +1347,18 @@ def main():
     require(len(raw) <= 65536)
     request = json.loads(raw)
     require(request.get('version') == 1)
+    if request.get('action') == 'updateRegistration':
+        require(set(request) == {'version','action','host','previousHost','nodeId','machineId','installationId'})
+        require(POLICY == Path('/root/wiralink-vpn/policy.json') and STATE == POLICY.parent/'state')
+        with mutation_lock():
+            require(not (STATE/'circuit-breaker.json').exists())
+            policy = json.loads(POLICY.read_text())
+            verify_vendor_manifest(Path(policy['vendorManifest']))
+            addresses = json.loads(subprocess.check_output(['ip','-j','-4','address','show','scope','global'],timeout=5))
+            update_registration([Path('/root/integration-settings.json'),Path('/root/wiralink-integration-stage/settings.json'),
+                                 POLICY.parent/'installation.json',POLICY],request,Path('/etc/machine-id').read_text().strip(),
+                                {a['local'] for i in addresses for a in i.get('addr_info', [])})
+            return {'status':'success','version':1,'host':request['host']}
     if request.get('action') == 'account-backup':
         from backup_export import collect
         require(set(request) == {'version', 'action', 'nodeId'} and STATE == POLICY.parent/'state')
@@ -1313,7 +1386,7 @@ def main():
             legacy_writer_guard(STATE)
             actions = [action for action in ('create', 'renew', 'repair', 'revoke', 'suspend', 'resume')
                        if action in policy.get('allowedActions', [])]
-            extra = {'connectionDomain': connection_domain()}
+            extra = {'connectionDomain': connection_domain(), 'registrationUpdate': True, 'revocationCheck': True}
             if policy.get('hybrid') and 'cleanup' in policy.get('allowedActions', []):
                 extra['expiryCleanup'] = True
             if 'unlock_ip' in policy.get('allowedActions', []):
@@ -1444,6 +1517,16 @@ def main():
         if (not restriction_path.exists() and account.get('access') == 'active'
                 and result['access'] == 'normal' and result['recovery'] == 'complete'):
             result['restrictionConfirmed'] = True
+        if request.get('verifyRevocation') is True and result['access'] in ('locked','locked_unknown','normal','missing_remote'):
+            try:
+                require(account_path.exists() and request.get('snapshot'))
+                proof = revocation_evidence(account, request['snapshot'], result)
+                if proof:
+                    result['revocationEvidence'] = proof
+                elif result['access'] != 'locked_unknown':
+                    result.update(access='needs_reconciliation', reason='REVOCATION_UNCONFIRMED')
+            except (ValueError, OSError, TypeError, KeyError, AttributeError, RecoveryConflict, subprocess.SubprocessError):
+                result.update(access='needs_reconciliation', reason='REVOCATION_UNCONFIRMED')
         return result
     require(request.get('protocol') in MARKERS)
     for key in ['commandId', 'entitlementId']:
@@ -1501,12 +1584,28 @@ def main():
         # A deterministically rejected command must not leave a dispatching
         # receipt behind: managed consumers treat every non-succeeded receipt as
         # a node-wide fence. Preflight mirrors execute()'s pre-mutation checks.
+        if 'reapplyRevocation' in request:
+            require(request['action'] == 'revoke' and request['reapplyRevocation'] == policy['installationId'] and service_ok())
+            account = json.loads(account_path.read_text())
+            require(account['username'] == request['username'] and account['protocol'] == request['protocol'])
+            restriction = STATE / ('restriction-' + account_path.name)
+            require(not restriction.exists() or json.loads(restriction.read_text()).get('phase') == 'confirmed')
+            require(request['protocol'] == 'ssh' or vendor_engine()[0])
+            state = observed(request['protocol'], request['username'])
+            require(revocation_evidence(account, request['snapshot'], dict(state, access='normal', recovery='complete')) == 'open')
         used = preflight(request, account_path)
         if request['action'] == 'renew' and request.get('resetUsage') is True and policy.get('hybrid'):
             from hybrid_jobs import checkpoint
             checkpoint()
         save(receipt_path, {'hash': digest, 'status': 'dispatching'})
         result = execute(request, account_path, used_suffixes=used)
+        if 'reapplyRevocation' in request:
+            after = json.loads(account_path.read_text())
+            state = observed(request['protocol'], request['username'])
+            require(service_ok() and guard(after, CONFIG, allow_locked=True) == ('present' if request['protocol']=='ssh' else 'absent'))
+            proof = revocation_evidence(after, request['snapshot'], dict(result, **state, access='locked', recovery='complete'))
+            require(proof == 'owned_lock')
+            result['revocationEvidence'] = proof
         save(receipt_path, {'hash': digest, 'status': 'succeeded', 'result': result})
         return result
 

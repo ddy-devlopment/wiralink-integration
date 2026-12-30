@@ -545,9 +545,10 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
     v1310_digest = 'b2e8d93de4d5c2dc5f89bd02e8dd211f30d9c3af894e9efd1980376b4df7e418'
     v1311_digest = '360df7af147860862e26224f3d320524a8bd319457981827b98f70074e09ff3a'
     v1311_compat_digest = '8362c7e79d30197f273a0f10ac8e1beecd3a4f7f95314e8a1b0d69fcaf94d2ea'
+    v1312_digest = '1624179298a9d274c020bc24cbf6d7f4da934bb61e77f3bd9efade132e2a1b43'
     patch_digests = (v130_digest, v131_digest, v132_digest, v133_digest, v134_digest, v135_digest,
                      v136_digest, v137_digest, v138_digest, v139_digest, v1310_digest,
-                     v1311_digest, v1311_compat_digest)
+                     v1311_digest, v1311_compat_digest, v1312_digest)
     def load(path):
         return json.loads(fs.read(path), object_pairs_hook=fs.unique)
 
@@ -656,7 +657,7 @@ def upgrade_node(bundle_root, node_id, apply=False, hybrid=False, aop_public=Non
         def persist():
             fs.write(backup / 'upgrade.json', journal)
         persist()
-        fs.write(fence, {'reason': 'UPGRADING_NODE_1312'})
+        fs.write(fence, {'reason': 'UPGRADING_NODE_1313'})
         cron_started = False
         try:
             if migrate_schedule:
