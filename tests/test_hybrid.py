@@ -108,7 +108,7 @@ class HybridTests(unittest.TestCase):
                     self.assertEqual(len(vendor.split_config(config.read_bytes())[1]), 2 if action=='lock' else 3)
 
     def test_patch_from_recent_public_releases(self):
-        for version in ('v1.3.12', 'v1.3.13'):
+        for version in ('v1.3.12', 'v1.3.13', 'v1.3.14'):
             with self.subTest(version=version):
                 self.check_archive_upgrade(version, True)
 

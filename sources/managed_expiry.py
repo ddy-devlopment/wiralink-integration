@@ -149,6 +149,11 @@ def confirmed_suspension(result):
     return True  # Historical minimal receipts still require current state checks.
 
 
+def expiry_command_id(identity, account):
+    fields = [identity, account['protocol'], account['username'], account['expiry'], account['entitlementExpiresAt']]
+    return 'expiry-' + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
 def prepare(source, policy, state, config, shadow, machine_id, now, bridge):
     """Validate entire inventory first; returns script + exact suspension plan."""
     require_runtime(policy, machine_id)
@@ -156,10 +161,16 @@ def prepare(source, policy, state, config, shadow, machine_id, now, bridge):
     require(now.tzinfo is not None, 'CLOCK_INVALID')
     require(not os.path.lexists(state / 'circuit-breaker.json'), 'NODE_FENCED')
     accounts, retired, names, retained_records = enrolled(policy, state)
+    pending = set()
     for receipt in state.glob('command-*.json'):
         raw = read_record(receipt)
-        require(json.loads(raw).get('status') == 'succeeded'
-                or inventory.digest(raw) == retained_records.get(receipt.name), 'PENDING_COMMAND')
+        if json.loads(raw).get('status') != 'succeeded' and inventory.digest(raw) != retained_records.get(receipt.name):
+            pending.add(receipt.name[len('command-'):-5])
+    isolated = set()
+    if pending:
+        require(policy.get('hybrid') is True, 'PENDING_COMMAND')
+        from expired_cleanup import isolated_ssh_locks
+        isolated = {eid for _, _, _, eid in isolated_ssh_locks(bridge, pending).values()}
     filtered = legacy_source(source, names)
     unmanaged_mode = policy.get('managedExpiryUnmanagedMode', 'retain')
     require(unmanaged_mode in ('retain', 'vendor'), 'UNMANAGED_POLICY_INVALID')
@@ -173,6 +184,8 @@ def prepare(source, policy, state, config, shadow, machine_id, now, bridge):
         verify_retired_absence(snapshot, config)
     plan = []
     for identity, path, account in accounts:
+        if identity in isolated:
+            continue
         protocol, username, _secret = bridge.validate_snapshot(account)
         require(account.get('access') in ('active', 'resume', 'suspend', 'expired', 'revoke'), 'ACCESS_INVALID')
         expiry = instant(account.get('entitlementExpiresAt'))
@@ -204,8 +217,7 @@ def prepare(source, policy, state, config, shadow, machine_id, now, bridge):
         if now < deadline:
             continue
         # Deterministic per sale expiry: an ambiguous attempt is never replayed.
-        key = hashlib.sha256(json.dumps([identity, protocol, username, account['expiry'], account['entitlementExpiresAt']]).encode()).hexdigest()
-        request = {'version': 1, 'action': 'suspend', 'reason': 'expiry', 'commandId': 'expiry-' + key,
+        request = {'version': 1, 'action': 'suspend', 'reason': 'expiry', 'commandId': expiry_command_id(identity, account),
                    'entitlementId': identity, 'protocol': protocol, 'username': username}
         digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
         receipt = state / ('command-' + request['commandId'] + '.json')
@@ -228,7 +240,16 @@ def enforce(plan, bridge):
         current = json.loads(restriction_path.read_text()) if restriction_path.exists() else None
         require(current == restriction, 'PLAN_CHANGED')
         bridge.save(receipt, {'hash': digest, 'status': 'dispatching'})
-        result = bridge.execute(request, path)  # already locked: do not call bridge.main().
+        try:
+            result = bridge.execute(request, path)  # already locked: do not call bridge.main().
+        except ValueError as error:
+            # A session check may fail after login is locked. Verify that exact
+            # transition before proceeding; the pending receipt stays unresolved.
+            if account['protocol'] != 'ssh' or not re.fullmatch('SSH_[A-Z_]+_UNCONFIRMED', str(error)):
+                raise
+            from expired_cleanup import isolated_ssh_locks
+            isolated_ssh_locks(bridge, {request['commandId']})
+            continue
         require(confirmed_suspension(result), 'SUSPENSION_UNCONFIRMED')
         after = json.loads(path.read_text())
         require(all(after.get(k) == account.get(k) for k in ('username', 'protocol', 'data', 'expiry', 'entitlementExpiresAt')), 'RETENTION_UNCONFIRMED')

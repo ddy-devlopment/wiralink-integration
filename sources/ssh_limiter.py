@@ -85,11 +85,9 @@ def scan(now=None):
         uncertain = {row['entitlementId'] for row in errors}
         changed = []
         for identity, path, account, limit in accounts:
-            if identity in uncertain:
-                continue  # no new lock or automatic release from incomplete evidence
             restriction_path = path.with_name('restriction-' + path.name)
             restriction = json.loads(restriction_path.read_text()) if restriction_path.exists() else None
-            if policy.get('hybrid') and restriction and restriction.get('reason') in ('expiry', 'revoke'):
+            if policy.get('hybrid') and restriction and restriction.get('reason') in ('expiry', 'revoke', 'admin'):
                 command = restriction.get('commandId')
                 if isinstance(command, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', command):
                     receipt = bridge.STATE / ('command-' + command + '.json')
@@ -100,6 +98,8 @@ def scan(now=None):
                         except (ValueError, OSError, KeyError):
                             errors.append({'entitlementId': identity, 'reason': 'RESTRICTION_UNCONFIRMED'})
                         continue
+            if identity in uncertain:
+                continue  # no new lock or automatic release from incomplete evidence
             action = decision(account, restriction, sessions.get(account['username'], []), limit, now)
             if not action:
                 continue

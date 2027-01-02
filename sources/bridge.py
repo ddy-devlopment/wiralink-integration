@@ -586,9 +586,8 @@ def preflight(request, account_path):
     """Read-only deterministic validation for the receipt path, under the held lock.
 
     execute() repeats these exact checks after main() publishes the dispatching
-    receipt. A check that fails here would otherwise leave a receipt that
-    permanently fences the managed node queue (managed_expiry_history.check_commands
-    and managed_expiry.prepare treat every non-succeeded receipt as PENDING_COMMAND).
+    receipt. A check that fails here would otherwise leave a pending receipt
+    with no transition to verify, blocking the managed node queue.
     Only pre-dispatch validation is mirrored: once execute()'s first mutation
     begins, a failure is genuinely ambiguous and must keep the dispatching fence.
 
@@ -598,6 +597,12 @@ def preflight(request, account_path):
     """
     writer_guard()
     action = request['action']
+    if action == 'suspend':
+        # Another writer (notably local expiry) may already own the transition.
+        # Leave a receipt miss so the panel can check that writer's actual result.
+        restriction = account_path.with_name('restriction-' + account_path.name)
+        if restriction.exists() and json.loads(restriction.read_text()).get('phase') != 'confirmed':
+            raise ValueError('RESTRICTION_UNCONFIRMED')
     if action not in ('create', 'renew'):
         return
     restriction_path = account_path.with_name('restriction-' + account_path.name)
@@ -1429,6 +1434,11 @@ def main():
         if not path.exists():
             return {'status': 'unknown'}
         receipt = json.loads(path.read_text())
+        if 'expectedSuspend' in request:
+            from managed_expiry_enrollment import request_hash
+            expected = request['expectedSuspend']
+            require(expected['action'] == 'suspend' and expected['protocol'] == 'ssh'
+                    and expected['commandId'] == request['commandId'] and receipt['hash'] == request_hash(expected))
         return receipt['result'] if receipt['status'] == 'succeeded' else {'status': 'needs_reconciliation'}
     if request.get('action') in ['observe', 'snapshot']:
         require(request.get('protocol') in MARKERS and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', request.get('username', '')))
@@ -1591,9 +1601,7 @@ def main():
         account_path = STATE / ('account-' + request['entitlementId'] + '.json')
         if request['action'] == 'unlock_ip':
             return unlock_ip(request, account_path, receipt_path, digest)
-        # A deterministically rejected command must not leave a dispatching
-        # receipt behind: managed consumers treat every non-succeeded receipt as
-        # a node-wide fence. Preflight mirrors execute()'s pre-mutation checks.
+        # Reject deterministic conflicts before publishing a dispatch marker.
         if 'reapplyRevocation' in request:
             require(request['action'] == 'revoke' and request['reapplyRevocation'] == policy['installationId'] and service_ok())
             account = json.loads(account_path.read_text())
@@ -1604,6 +1612,13 @@ def main():
             state = observed(request['protocol'], request['username'])
             require(revocation_evidence(account, request['snapshot'], dict(state, access='normal', recovery='complete')) == 'open')
         used = preflight(request, account_path)
+        if (managed and policy.get('hybrid') and request['action'] == 'suspend'
+                and request['protocol'] == 'ssh' and request.get('reason') == 'expiry'):
+            from expired_cleanup import completed_local_expiry
+            result = completed_local_expiry(sys.modules[__name__], request, account_path)
+            if result is not None:
+                save(receipt_path, {'hash': digest, 'status': 'succeeded', 'result': result})
+                return result
         if request['action'] == 'renew' and request.get('resetUsage') is True and policy.get('hybrid'):
             from hybrid_jobs import checkpoint
             checkpoint()

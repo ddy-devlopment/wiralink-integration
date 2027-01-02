@@ -10,7 +10,7 @@ import fresh_release as fs
 import hybrid_accounts as vendor
 import managed_expiry_enrollment as enrollment
 import managed_expiry_inventory as inventory
-from managed_expiry import instant, verify_retired_absence
+from managed_expiry import expiry_command_id, instant, verify_retired_absence
 from node_identity import require_runtime
 from restriction_state import active_reasons, restrict, terminal
 from ssh_sessions import require_no_sessions
@@ -55,6 +55,29 @@ def locked_ssh(bridge, account):
     require(bridge.owned_lock(account))
 
 
+def completed_local_expiry(bridge, request, path):
+    """Panel arrived after local SSH expiry. Recheck the result under the same writer lock."""
+    restriction = path.with_name('restriction-' + path.name)
+    if not restriction.exists():
+        return None
+    lock = read(restriction)
+    if lock.get('reason') != 'expiry' or not str(lock.get('commandId')).startswith('expiry-'):
+        return None
+    account = read(path)
+    command = expiry_command_id(request['entitlementId'], account)
+    require(lock['commandId'] == command and lock['transition'] == 'suspend' and lock['phase'] == 'confirmed'
+            and lock['generation'] and active_reasons(lock) == {'expiry'} and account['access'] == 'expired'
+            and account['username'] == request['username'] and instant(lock['expiresAt']) == instant(account['entitlementExpiresAt'])
+            and instant(lock['expiresAt']) <= dt.datetime.now(dt.timezone.utc))
+    receipt = read(bridge.STATE / ('command-' + command + '.json'))
+    require(receipt['status'] == 'succeeded' and receipt['hash'] == enrollment.request_hash(dict(request, commandId=command)))
+    result = receipt['result']
+    require(result['status'] == 'success' and result['verified'] is True and result['access'] == 'suspend'
+            and result['restrictionPhase'] == 'confirmed' and result['restrictions'] == ['expiry'])
+    locked_ssh(bridge, account)
+    return result
+
+
 def pending_ssh(bridge, eid, command, following_revoke=False):
     policy = policy_for(bridge)
     state = bridge.STATE
@@ -76,13 +99,35 @@ def pending_ssh(bridge, eid, command, following_revoke=False):
     else:
         require(lock['commandId'] == command and lock['phase'] in ('applying', 'confirmed'))
     action = lock['transition']
-    require((action == 'suspend' and active_reasons(lock) == {'expiry'} and not terminal(lock) and expiry <= now)
+    reason = lock['reason'] if action == 'suspend' else 'admin'
+    if command.startswith('expiry-'):
+        require(reason == 'expiry' and command == expiry_command_id(eid, account))
+    require((action == 'suspend' and active_reasons(lock) == {reason} and not terminal(lock)
+             and ((reason == 'expiry' and expiry <= now) or reason == 'admin'))
             or (action == 'revoke' and active_reasons(lock) in ({'revoke'}, {'expiry', 'revoke'}) and terminal(lock)))
     req = dict(version=1, action=action, commandId=command, entitlementId=eid, username=account['username'],
-               protocol='ssh', reason='expiry' if action == 'suspend' else 'admin')
+               protocol='ssh', reason=reason)
     require(action in policy['allowedActions'] and enrollment.check_mutation(policy, state, bridge._LOCK_FD, req))
     require(pending['status'] == 'dispatching' and pending['hash'] == enrollment.request_hash(req))
     return policy, account, lock, pending
+
+
+def isolated_ssh_locks(bridge, pending):
+    """Only verified SSH suspends may be skipped. Unknown writes still fence the node."""
+    isolated = {}
+    for path in bridge.STATE.glob('restriction-account-*.json'):
+        lock = read(path)
+        command = lock.get('commandId')
+        if command not in pending:
+            continue
+        eid = path.name[len('restriction-account-'):-5]
+        policy, account, current, _ = pending_ssh(bridge, eid, command)
+        require(current == lock and lock['phase'] == 'applying' and lock['transition'] == 'suspend'
+                and account['access'] in ('active', 'resume') and command not in isolated)
+        verify_ssh_login_lock(bridge, account)
+        isolated[command] = policy, account, lock, eid
+    require(isolated.keys() == pending)
+    return isolated
 
 
 def ssh_expiry_hold(bridge, eid, observed, restriction):
@@ -90,13 +135,9 @@ def ssh_expiry_hold(bridge, eid, observed, restriction):
     try:
         with bridge.mutation_lock(blocking=False):
             command = restriction['commandId']
-            policy, account, lock, _ = pending_ssh(bridge, eid, command)
-            require(account == observed and lock == restriction and lock['phase'] == 'applying'
-                    and lock['transition'] == 'suspend' and lock['reason'] == 'expiry'
-                    and account['access'] in ('active', 'resume'))
-            verify_ssh_login_lock(bridge, account)
-            require(all(p.name == 'command-' + command + '.json' or read(p)['status'] == 'succeeded'
-                        for p in bridge.STATE.glob('command-*.json')))
+            pending = {p.name[8:-5] for p in bridge.STATE.glob('command-*.json') if read(p)['status'] != 'succeeded'}
+            policy, account, lock, identity = isolated_ssh_locks(bridge, pending)[command]
+            require(account == observed and lock == restriction and identity == eid)
             return dict(nodeId=policy['nodeId'], installationId=policy['installationId'], entitlementId=eid,
                         generation=lock['generation'], commandId=command, expiresAt=account['entitlementExpiresAt'])
     except (ValueError, OSError, KeyError, TypeError):
@@ -113,7 +154,7 @@ def confirm_ssh(bridge, eid, command, *, following_revoke=False, verify_only=Fal
     locked_ssh(bridge, account)
     if verify_only:
         return
-    account['access'] = 'expired' if action == 'suspend' else 'revoke'
+    account['access'] = 'expired' if action == 'suspend' and lock['reason'] == 'expiry' else action
     lock.update(phase='confirmed', confirmedAt=dt.datetime.now(dt.timezone.utc).isoformat())
     bridge.save(path, account)
     bridge.save(restriction, lock)

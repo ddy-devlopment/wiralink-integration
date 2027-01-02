@@ -237,7 +237,11 @@ def parse_session_report(processes, sockets, listeners, auth_log, usernames, *, 
             if endpoint != record[1]:
                 uncertain(name, 'SSH_CONNECTION_CHANGED')
             elif not direct_peer(endpoint[0]):
-                uncertain(name, 'SSH_PROXY_PEER_UNCONFIRMED')
+                # Only a loopback hop is eligible for per-process teardown.
+                if with_pids and not ipaddress.ip_address(endpoint[0]).is_loopback:
+                    uncertain(name, 'SSH_PEER_UNCONFIRMED')
+                else:
+                    uncertain(name, 'SSH_PROXY_PEER_UNCONFIRMED')
             else:
                 peers[name].add(endpoint[0])
                 transports[name].add(daemon + '-direct')
@@ -511,7 +515,10 @@ def verified_report(username):
         if not isinstance(errors, list) or not all(isinstance(report.get(k), dict) and
                 isinstance(report[k].get(username), list) for k in ('sessions', 'peers')):
             raise ValueError('SSH_SESSION_UNCONFIRMED')
-        if not errors:
+        # A matched proxy socket proves the session owner, not the client IP.
+        # Only teardown consumes this report. IP accounting still sees the error.
+        if not errors or (report['sessions'][username] and all(
+                e.get('username') == username and e.get('reason') == 'SSH_PROXY_PEER_UNCONFIRMED' for e in errors)):
             return report
         if attempt == 2 or any(e['reason'] != 'SSH_PROCESS_UNCONFIRMED' for e in errors):
             raise ValueError(errors[0]['reason'])
